@@ -1,0 +1,18 @@
+{
+  "project_name": "TX Sniper - Memecoin Trading Platform",
+  "archive_created": "2025-09-08T16:37:32.554948",
+  "description": "Complete TX Sniper project backup including source code, database exports, and configuration",
+  "contents": {
+    "source_code": "client/, server/, shared/ directories",
+    "database_exports": "All JSON database exports",
+    "configuration": "package.json, vite.config.ts, etc.",
+    "scripts": "Python export and utility scripts",
+    "documentation": "replit.md and other docs"
+  },
+  "how_to_restore": {
+    "1": "Extract archive: tar -xzf TX_SNIPER_COMPLETE_20250908_163732.tar.gz",
+    "2": "Install dependencies: npm install",
+    "3": "Set up database: Create DATABASE_URL environment variable",
+    "4": "Run application: npm run dev"
+  }
+}

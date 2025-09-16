@@ -1,0 +1,77 @@
+{
+  "export_timestamp": "2025-09-08T16:28:35.000Z",
+  "database_type": "postgresql",
+  "tx_sniper_database": {
+    "tables": {
+      "tokens": {
+        "schema": {
+          "id": "varchar PRIMARY KEY DEFAULT gen_random_uuid()",
+          "address": "text NOT NULL",
+          "name": "text NOT NULL", 
+          "symbol": "text NOT NULL",
+          "network": "text NOT NULL",
+          "dex_address": "text NOT NULL",
+          "initial_price": "numeric NOT NULL",
+          "current_price": "numeric NOT NULL",
+          "liquidity_usd": "numeric NOT NULL",
+          "market_cap_usd": "numeric",
+          "volume_24h_usd": "numeric",
+          "risk_score": "integer NOT NULL",
+          "potential_score": "integer NOT NULL",
+          "holder_count": "integer",
+          "contract_verified": "boolean DEFAULT false",
+          "is_rug_pull": "boolean DEFAULT false",
+          "price_change_24h": "numeric",
+          "launched_at": "timestamp without time zone NOT NULL",
+          "discovered_at": "timestamp without time zone DEFAULT now()",
+          "metadata": "jsonb"
+        },
+        "data": [],
+        "record_count": 0
+      },
+      "alerts": {
+        "schema": {
+          "id": "varchar PRIMARY KEY DEFAULT gen_random_uuid()",
+          "token_id": "text",
+          "type": "text NOT NULL",
+          "severity": "text NOT NULL", 
+          "title": "text NOT NULL",
+          "message": "text NOT NULL",
+          "is_read": "boolean DEFAULT false",
+          "created_at": "timestamp without time zone DEFAULT now()"
+        },
+        "data": [],
+        "record_count": 0
+      },
+      "scanner_stats": {
+        "schema": {
+          "id": "varchar PRIMARY KEY DEFAULT gen_random_uuid()",
+          "tokens_scanned": "integer DEFAULT 0",
+          "alerts_triggered": "integer DEFAULT 0",
+          "profitable_detected": "integer DEFAULT 0",
+          "scans_per_minute": "integer DEFAULT 0",
+          "avg_response_time_ms": "integer DEFAULT 0",
+          "success_rate": "numeric DEFAULT 0",
+          "last_updated": "timestamp without time zone DEFAULT now()"
+        },
+        "data": [],
+        "record_count": 0
+      },
+      "users": {
+        "schema": {
+          "id": "varchar PRIMARY KEY DEFAULT gen_random_uuid()",
+          "username": "text NOT NULL",
+          "password": "text NOT NULL"
+        },
+        "data": [],
+        "record_count": 0
+      }
+    },
+    "summary": {
+      "total_tables": 4,
+      "total_records": 0,
+      "database_status": "empty_but_ready",
+      "storage_mode": "in_memory_only"
+    }
+  }
+}

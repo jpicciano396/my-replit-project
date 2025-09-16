@@ -1,0 +1,40 @@
+{
+  "export_timestamp": "2025-09-08T16:36:50.251065",
+  "export_type": "live_in_memory_data",
+  "source": "TX_Sniper_APIs",
+  "data": {
+    "tokens": {
+      "records": [],
+      "count": 0
+    },
+    "alerts": {
+      "records": [],
+      "count": 0
+    },
+    "scanner_stats": {
+      "records": [
+        {
+          "id": "8495b517-b3ff-4fa1-a7d7-459fd70f9968",
+          "tokensScanned": 0,
+          "alertsTriggered": 0,
+          "profitableDetected": 0,
+          "scansPerMinute": 47,
+          "avgResponseTimeMs": 11,
+          "successRate": "99.3",
+          "lastUpdated": "2025-09-08T16:36:48.741Z"
+        }
+      ],
+      "count": 1
+    },
+    "paper_trading_accounts": {
+      "records": [],
+      "count": 0
+    }
+  },
+  "summary": {
+    "total_endpoints": 4,
+    "total_records": 1,
+    "export_status": "success",
+    "notes": "This is LIVE data from your running TX Sniper application"
+  }
+}

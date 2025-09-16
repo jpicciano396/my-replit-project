@@ -1,0 +1,5 @@
+node_modules/
+.env
+*.log
+.DS_Store
+.replit_db_export.json
