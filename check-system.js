@@ -32,13 +32,13 @@ function checkEndpoint(url, name) {
 
 async function runDiagnostics() {
   console.log('1️⃣ Checking API Endpoints:');
-  await checkEndpoint('http://localhost:3000/api/tokens', 'Tokens API');
-  await checkEndpoint('http://localhost:3000/api/alerts', 'Alerts API');
-  await checkEndpoint('http://localhost:3000/api/scanner/stats', 'Scanner Stats');
+  await checkEndpoint('http://localhost:5173/api/tokens', 'Tokens API');
+  await checkEndpoint('http://localhost:5173/api/alerts', 'Alerts API');
+  await checkEndpoint('http://localhost:5173/api/scanner/stats', 'Scanner Stats');
   
   console.log('\n2️⃣ Checking WebSocket:');
   try {
-    const ws = new WebSocket('ws://localhost:3000/ws');
+    const ws = new WebSocket('ws://localhost:5173/ws');
     
     await new Promise((resolve) => {
       ws.on('open', () => {
