@@ -61,6 +61,36 @@ export function AutoTradingPanel() {
 
   const loadSettings = async () => {
     try {
+      // Try to load from localStorage first
+      const savedSettings = localStorage.getItem('autoTradingSettings');
+      if (savedSettings) {
+        const settings = JSON.parse(savedSettings);
+        setProfitTarget([settings.profitTarget || 500]);
+        setMomentumTrigger(settings.momentumTrigger || 100);
+        setExplosiveGainMode(settings.explosiveGainMode || false);
+        setSpeedMode(settings.speedMode || 'ultra');
+        setLimitOrderMode(settings.limitOrderMode || false);
+        setLimitEntryPercent(settings.limitEntryPercent || 25);
+        setQuickExitPercent(settings.quickExitPercent || 1000);
+        setExitTarget1(settings.exitTarget1 || 500);
+        setExitTarget2(settings.exitTarget2 || 1500);
+        setExitTarget3(settings.exitTarget3 || 5000);
+        setTrailingStopPercent(settings.trailingStopPercent || 20);
+        setStopLoss([settings.stopLoss || 20]);
+        setInvestmentETH(settings.investmentETH || '0.1');
+        setInvestmentBNB(settings.investmentBNB || '0.5');
+        setMaxDailyUSD(settings.maxDailyUSD || '1000');
+        setMinPotential([settings.minPotential || 75]);
+        setMaxRisk([settings.maxRisk || 40]);
+        setSelectedNetwork(settings.selectedNetwork || 'mainnet');
+        setIsMultiExitMode(settings.isMultiExitMode !== undefined ? settings.isMultiExitMode : true);
+        setEnableRiskFilter(settings.enableRiskFilter || false);
+        setOriginalSettings(settings);
+        setHasUnsavedChanges(false);
+        return;
+      }
+      
+      // Otherwise use current state as defaults
       const currentSettings = {
         profitTarget: profitTarget[0],
         momentumTrigger,
@@ -116,7 +146,11 @@ export function AutoTradingPanel() {
         enableRiskFilter
       };
 
+      // Save to backend
       await apiRequest('POST', '/api/auto-trading/settings', settings);
+      
+      // Also save to localStorage as backup
+      localStorage.setItem('autoTradingSettings', JSON.stringify(settings));
       setOriginalSettings(settings);
       setHasUnsavedChanges(false);
       

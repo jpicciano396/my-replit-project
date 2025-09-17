@@ -307,24 +307,26 @@ export class TokenAnalyzer {
     console.log(`   Volume 24h: $${volume24h.toLocaleString()}`);
     console.log(`   Holders: ${holderCount}`);
     
-    // === LIQUIDITY ANALYSIS (0-40 points) === ADJUSTED FOR MEMECOINS
+    // === LIQUIDITY ANALYSIS (0-40 points) === SUBPICO PENNY MEMES ADJUSTED
     let liquidityScore = 0;
-    if (liquidityUSD >= 100000) liquidityScore = 40;      // Excellent - very safe
-    else if (liquidityUSD >= 40000) liquidityScore = 38;  // Great liquidity (Flintiq $48K fits here)
-    else if (liquidityUSD >= 20000) liquidityScore = 35;  // Good liquidity - solid opportunity
-    else if (liquidityUSD >= 10000) liquidityScore = 30;  // Decent liquidity
-    else if (liquidityUSD >= 5000) liquidityScore = 20;   // Minimum viable
+    // Lower liquidity requirements for subpico penny memes
+    if (liquidityUSD >= 50000) liquidityScore = 40;       // Excellent for memes
+    else if (liquidityUSD >= 20000) liquidityScore = 38;  // Great liquidity
+    else if (liquidityUSD >= 10000) liquidityScore = 35;  // Good liquidity
+    else if (liquidityUSD >= 5000) liquidityScore = 30;   // Decent for penny memes
+    else if (liquidityUSD >= 2000) liquidityScore = 25;   // Minimum for subpico
+    else if (liquidityUSD >= 1000) liquidityScore = 15;   // Very risky but possible
     else liquidityScore = 5;                              // Too risky
     
-    // === MARKET CAP SWEET SPOT (0-25 points) === MEMECOIN OPTIMIZED
+    // === MARKET CAP SWEET SPOT (0-25 points) === SUBPICO PENNY MEMES OPTIMIZED
     let marketCapScore = 0;
-    // Sweet spot: enough legitimacy but maximum growth potential
-    if (marketCapUSD >= 50000 && marketCapUSD <= 150000) marketCapScore = 25;  // Perfect range
-    else if (marketCapUSD >= 20000 && marketCapUSD <= 300000) marketCapScore = 23; // Excellent range
-    else if (marketCapUSD >= 10000 && marketCapUSD <= 500000) marketCapScore = 20; // Good range
-    else if (marketCapUSD >= 5000 && marketCapUSD <= 1000000) marketCapScore = 15; // OK range
-    else if (marketCapUSD >= 1000) marketCapScore = 8;    // Risky but possible
-    else marketCapScore = 0;                              // Too risky
+    // Focus on subpico penny memes - ultra low market cap gems
+    if (marketCapUSD >= 1000 && marketCapUSD <= 10000) marketCapScore = 25;     // Perfect subpico range
+    else if (marketCapUSD >= 500 && marketCapUSD <= 20000) marketCapScore = 23;  // Excellent penny range
+    else if (marketCapUSD >= 100 && marketCapUSD <= 50000) marketCapScore = 20;  // Good micro cap range
+    else if (marketCapUSD >= 50 && marketCapUSD <= 100000) marketCapScore = 15;  // OK small cap range
+    else if (marketCapUSD < 50) marketCapScore = 5;      // Too risky even for memes
+    else if (marketCapUSD > 100000) marketCapScore = 0;  // Too established for subpico
     
     // === TRADING ACTIVITY (0-20 points) ===
     const volumeToLiquidityRatio = liquidityUSD > 0 ? volume24h / liquidityUSD : 0;

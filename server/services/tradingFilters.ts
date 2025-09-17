@@ -36,7 +36,7 @@ export class TradingFilters extends EventEmitter {
   private poolHistory: Map<string, PoolData[]> = new Map();
   private tokenWaitMode: Map<string, { until: number, reason: string }> = new Map(); // Track tokens in wait mode
   private readonly HISTORY_BLOCKS = 10; // Keep last 10 blocks of data
-  private readonly MIN_LIQUIDITY_USD = 50000; // $50k minimum
+  private readonly MIN_LIQUIDITY_USD = 1000; // $1k minimum for subpico penny memes
   private readonly LIQUIDITY_SPIKE_THRESHOLD = 5.0; // +500% liquidity spike = LP add event
   private readonly LIQUIDITY_STABILITY_BLOCKS = 2; // Wait 2-3 blocks for stability
   private readonly RUG_LIQUIDITY_DROP = -0.8; // -80% rug detection
@@ -56,17 +56,17 @@ export class TradingFilters extends EventEmitter {
       
       console.log(`[FRAMEWORK] Block-level analysis: ${tokenKey} | Liquidity $${movement.liquidityUSD.toFixed(0)} | Movement ${movement.priceChange.toFixed(2)}%`);
 
-      // LIQUIDITY GATE: Only trade ≥$50k locked liquidity
+      // LIQUIDITY GATE: Focus on subpico penny memes ≥$1k liquidity
       if (movement.liquidityUSD < this.MIN_LIQUIDITY_USD) {
-        console.log(`[LIQUIDITY GATE] REJECTED: $${movement.liquidityUSD.toFixed(0)} below safety threshold | Edge: Most scanners chase <$10k pools (high rug risk)`);
+        console.log(`[LIQUIDITY GATE] REJECTED: $${movement.liquidityUSD.toFixed(0)} below subpico threshold | Edge: Ultra-low liquidity = extreme risk`);
         return {
           passed: false,
-          reason: `Liquidity Gate: $${movement.liquidityUSD.toFixed(0)} insufficient for institutional-grade execution`,
+          reason: `Liquidity Gate: $${movement.liquidityUSD.toFixed(0)} insufficient for subpico penny meme trading`,
           confidence: 0,
           riskLevel: 'HIGH'
         };
       }
-      console.log(`[LIQUIDITY GATE] CLEARED: $${movement.liquidityUSD.toFixed(0)} meets institutional threshold`);
+      console.log(`[LIQUIDITY GATE] CLEARED: $${movement.liquidityUSD.toFixed(0)} meets subpico penny meme threshold`);
 
       // EVENT DETECTION: Detects LP add spikes (+500% jump)
       const stabilityCheck = await this.checkLiquidityStability(movement);
