@@ -230,7 +230,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   }
 
   // Import rate limiter at the top of the file
-  const { dexScreenerLimiter, coinGeckoLimiter, priceUpdateLimiter } = await import('./utils/rateLimiter');
+  const { dexScreenerLimiter, coinGeckoLimiter, priceUpdateLimiter, uniswapGraphLimiter } = await import('./utils/rateLimiter');
 
   // Search DexScreener API by contract address
   async function searchDexScreenerByAddress(address: string): Promise<any[]> {
@@ -421,11 +421,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }`;
 
-      const response = await fetch('https://api.studio.thegraph.com/query/25647/uniswap-v3-ethereum/version/latest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: graphQuery })
-      });
+      const response = await uniswapGraphLimiter.execute(() =>
+        fetch('https://api.studio.thegraph.com/query/25647/uniswap-v3-ethereum/version/latest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: graphQuery })
+        })
+      );
 
       if (!response.ok) return [];
       const data = await response.json();
@@ -487,11 +489,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }`;
 
-      const response = await fetch('https://api.thegraph.com/subgraphs/name/pancakeswap/exchange-v2', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: graphQuery })
-      });
+      const response = await uniswapGraphLimiter.execute(() =>
+        fetch('https://api.thegraph.com/subgraphs/name/pancakeswap/exchange-v2', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: graphQuery })
+        })
+      );
 
       if (!response.ok) return [];
       const data = await response.json();

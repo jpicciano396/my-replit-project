@@ -1,5 +1,6 @@
 import { TokenLaunchEvent, TokenMetrics } from './blockchain';
 import { MLPatternEngine } from './mlPatternEngine';
+import { blockchainRPCLimiter } from '../utils/rateLimiter';
 
 export interface SecurityAnalysis {
   contractVerified: boolean;
@@ -201,18 +202,20 @@ export class TokenAnalyzer {
         
         const tokenContract = new ethers.Contract(tokenAddress, erc20Abi, provider);
         
-        // Call the contract to get REAL name and symbol with timeout
+        // Call the contract to get REAL name and symbol with timeout and rate limiting
         const timeout = 10000; // 10 second timeout
-        const [name, symbol] = await Promise.all([
-          Promise.race([
-            tokenContract.name(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Name call timeout')), timeout))
-          ]),
-          Promise.race([
-            tokenContract.symbol(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Symbol call timeout')), timeout))
+        const [name, symbol] = await blockchainRPCLimiter.execute(() => 
+          Promise.all([
+            Promise.race([
+              tokenContract.name(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Name call timeout')), timeout))
+            ]),
+            Promise.race([
+              tokenContract.symbol(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Symbol call timeout')), timeout))
+            ])
           ])
-        ]);
+        );
         
         // Validate that we got real data
         if (!name || !symbol || name.trim() === '' || symbol.trim() === '') {

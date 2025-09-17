@@ -81,21 +81,39 @@ export class RateLimiter {
   }
 }
 
-// Rate limiters for different APIs
+// Rate limiters for different APIs based on their documented limits
+
+// DexScreener API - Conservative limits to avoid bans
 export const dexScreenerLimiter = new RateLimiter(
-  1,   // 1 request per second
-  30,  // 30 requests per minute
-  1000 // 1 second between requests
+  0.5,  // 0.5 requests per second (1 request every 2 seconds)
+  20,   // 20 requests per minute (very conservative)
+  2000  // 2 seconds between requests
 );
 
+// CoinGecko API - Free tier limits
 export const coinGeckoLimiter = new RateLimiter(
-  10,  // 10 requests per second (free tier)
-  50,  // 50 requests per minute
-  100  // 100ms between requests
+  5,    // 5 requests per second (free tier allows 10-30)
+  50,   // 50 requests per minute
+  200   // 200ms between requests
 );
 
+// Price updates - Balanced for real-time without overwhelming
 export const priceUpdateLimiter = new RateLimiter(
-  2,   // 2 requests per second
-  60,  // 60 requests per minute
-  500  // 500ms between requests
+  1,    // 1 request per second
+  30,   // 30 requests per minute
+  1000  // 1 second between requests
+);
+
+// Blockchain RPC limits - Public endpoints are strict
+export const blockchainRPCLimiter = new RateLimiter(
+  0.33, // 1 request every 3 seconds
+  10,   // 10 requests per minute (very conservative for public RPCs)
+  3000  // 3 seconds between requests
+);
+
+// Uniswap Graph Protocol limits
+export const uniswapGraphLimiter = new RateLimiter(
+  1,    // 1 request per second
+  60,   // 60 requests per minute
+  1000  // 1 second between requests
 );

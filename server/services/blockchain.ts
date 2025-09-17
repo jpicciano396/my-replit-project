@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
 import { EventEmitter } from 'events';
 import { ethers } from 'ethers';
+import { blockchainRPCLimiter } from '../utils/rateLimiter';
 
 export interface BlockchainConfig {
   ethereum: {
@@ -240,7 +241,7 @@ export class BlockchainMonitor extends EventEmitter {
       
       if (!uniswapV2Factory || !provider) return;
       
-      const currentBlock = await provider.getBlockNumber();
+      const currentBlock = await blockchainRPCLimiter.execute(() => provider.getBlockNumber());
       const fromBlock = currentBlock - 5; // Check last 5 blocks
       
       const filter = {
@@ -252,7 +253,7 @@ export class BlockchainMonitor extends EventEmitter {
         toBlock: currentBlock
       };
       
-      const logs = await provider.getLogs(filter);
+      const logs = await blockchainRPCLimiter.execute(() => provider.getLogs(filter));
       
       for (const log of logs) {
         try {
@@ -318,7 +319,7 @@ export class BlockchainMonitor extends EventEmitter {
       
       if (!pancakeSwapFactory || !provider) return;
       
-      const currentBlock = await provider.getBlockNumber();
+      const currentBlock = await blockchainRPCLimiter.execute(() => provider.getBlockNumber());
       const fromBlock = currentBlock - 5; // Check last 5 blocks
       
       const filter = {
@@ -330,7 +331,7 @@ export class BlockchainMonitor extends EventEmitter {
         toBlock: currentBlock
       };
       
-      const logs = await provider.getLogs(filter);
+      const logs = await blockchainRPCLimiter.execute(() => provider.getLogs(filter));
       
       for (const log of logs) {
         try {
