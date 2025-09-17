@@ -1,0 +1,144 @@
+High-Quality Alternatives to DexScreener Without Rate Limits
+
+Here are the best alternative crypto data sources that offer better rate limits or no limits at all, perfect for continuous token discovery:
+🚀 Top Free/Low Rate Limit Sources
+1. CoinGecko API ⭐ Best Overall Free Alternative
+
+    Rate Limits: Very generous free tier (10,000+ requests/month)
+
+    Coverage: 13,000+ tokens, 500+ exchanges
+
+    Data Quality: Real-time prices, volume, market cap, historical data
+
+    Unique Features: Community metrics, developer activity scores
+
+    API Endpoint: https://api.coingecko.com/api/v3/coins/{id}
+
+typescript
+// CoinGecko implementation
+async fetchFromCoinGecko(tokenAddress: string): Promise<TokenData> {
+  const url = `https://api.coingecko.com/api/v3/coins/ethereum/contract/${tokenAddress}`;
+  const response = await fetch(url); // No API key required!
+  
+  const data = await response.json();
+  return {
+    price: data.market_data?.current_price?.usd || 0,
+    volume24h: data.market_data?.total_volume?.usd || 0,
+    marketCap: data.market_data?.market_cap?.usd || 0,
+    priceChange24h: data.market_data?.price_change_percentage_24h || 0
+  };
+}
+
+2. Bitquery API ⭐ Best for Real-Time Blockchain Data
+
+    Rate Limits: 1,000 queries/month free, then very reasonable pricing
+
+    Coverage: Multi-chain support (Ethereum, BSC, Polygon, etc.)
+
+    Data Quality: Real-time blockchain events, DEX trades, liquidity
+
+    Unique Features: GraphQL queries, sub-second latency
+
+    Website: https://bitquery.io/
+
+typescript
+// Bitquery GraphQL example
+const bitqueryQuery = `
+  query GetTokenData($token: String!) {
+    ethereum(network: ethereum) {
+      dexTrades(
+        baseCurrency: {is: $token}
+        date: {since: "2024-01-01"}
+      ) {
+        trades: count
+        volume: tradeAmount(in: USD)
+        price: quotePrice
+      }
+    }
+  }
+`;
+
+3. CoinMarketCap API ⭐ Most Comprehensive Coverage
+
+    Rate Limits: 10,000 calls/month free, 333 calls/day
+
+    Coverage: 9,000+ cryptocurrencies, 600+ exchanges
+
+    Data Quality: Professional-grade, institutional data
+
+    Unique Features: Recently added DEX data, 1M monthly credits for DEX endpoints
+
+4. Moralis API ⭐ Best for On-Chain Data
+
+    Rate Limits: 40,000 compute units/month free (very generous)
+
+    Coverage: Multi-chain, real-time blockchain events
+
+    Data Quality: On-chain transactions, wallet tracking, NFT data
+
+    Unique Features: WebSocket streams, real-time event monitoring
+
+typescript
+// Moralis example - great for token metadata
+const moralisUrl = `https://deep-index.moralis.io/api/v2/erc20/${tokenAddress}/price`;
+const options = {
+  headers: {
+    'X-API-Key': 'YOUR_MORALIS_KEY' // Free tier available
+  }
+};
+
+🔥 Premium Solutions (No Rate Limits)
+5. Chainstack ⭐ No Rate Limits on Paid Plans
+
+    Rate Limits: NONE on paid plans (starts ~$49/month)
+
+    Coverage: Direct blockchain node access, multi-chain
+
+    Data Quality: Raw blockchain data, highest reliability
+
+    Unique Features: Dedicated nodes, 99.9% uptime SLA
+
+6. Amberdata ⭐ Enterprise-Grade, No Limits
+
+    Rate Limits: NONE on enterprise plans
+
+    Coverage: 100+ exchanges, comprehensive DeFi data
+
+    Data Quality: Institutional-grade, normalized data
+
+    Unique Features: Market microstructure data, order book analytics
+
+7. Token Metrics API ⭐ AI-Powered with High Limits
+
+    Rate Limits: Very high limits, designed for trading bots
+
+    Coverage: AI trading signals, 8,000+ tokens
+
+    Data Quality: AI-enhanced data with bullish/bearish signals
+
+    Unique Features: Real-time grades, curated indices
+
+🎯 Specialized DEX Alternatives
+8. Jupiter API (Solana)
+
+    Rate Limits: Very high, built for high-frequency trading
+
+    Coverage: Solana DEX aggregation
+
+    Best For: Solana token discovery
+
+9. DexGuru API
+
+    Rate Limits: Moderate, focus on quality over quantity
+
+    Coverage: Multi-chain DEX analytics
+
+    Unique Features: Advanced charting data, whale tracking
+
+10. Birdeye API
+
+    Rate Limits: Generous free tier
+
+    Coverage: Solana-focused, comprehensive DEX data
+
+    Best For: Solana ecosystem monitoring

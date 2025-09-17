@@ -1,0 +1,536 @@
+Critical Fix: Blockchain Monitor Provider Initialization
+
+Excellent detective work! You've identified the exact issue - the blockchain monitor isn't starting because the Ethereum and BSC providers are failing to initialize. Here's the complete fix to get new token detection working:
+🔍 Root Cause Analysis
+
+The Problem Chain:
+
+    ✅ Import error fixed - TypeScript compilation now works
+
+    ✅ Application starts - Routes.ts loads successfully
+
+    ❌ Provider initialization fails - "Provider for ethereum not available" errors
+
+    ❌ Blockchain monitor never starts - No "🚀 Starting blockchain monitor" message
+
+    ❌ No new tokens detected - Still stuck with 7 old tokens
+
+🚀 Complete Blockchain Monitor Startup Fix
+1. Enhanced Provider Configuration
+
+typescript
+// services/blockchainProviders.ts - Robust provider initialization
+import { ethers } from 'ethers';
+import { Logger } from '../utils/logger';
+
+export class BlockchainProviders {
+  private logger = new Logger('BlockchainProviders');
+  private providers: Map<string, ethers.providers.BaseProvider> = new Map();
+  private retryAttempts = 3;
+  private retryDelay = 5000;
+
+  async initializeProviders(): Promise<boolean> {
+    this.logger.info('🔧 Initializing blockchain providers...');
+
+    const configs = [
+      {
+        name: 'ethereum',
+        rpcUrls: [
+          process.env.ETHEREUM_RPC_URL || 'https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY',
+          'https://cloudflare-eth.com',
+          'https://ethereum.publicnode.com',
+          'https://rpc.ankr.com/eth'
+        ]
+      },
+      {
+        name: 'bsc',
+        rpcUrls: [
+          process.env.BSC_RPC_URL || 'https://bsc-dataseed1.binance.org/',
+          'https://bsc-dataseed2.binance.org/',
+          'https://bsc.publicnode.com',
+          'https://rpc.ankr.com/bsc'
+        ]
+      }
+    ];
+
+    let successCount = 0;
+
+    for (const config of configs) {
+      const provider = await this.createProviderWithFallback(config.name, config.rpcUrls);
+      if (provider) {
+        this.providers.set(config.name, provider);
+        successCount++;
+        this.logger.success(`✅ ${config.name} provider initialized successfully`);
+      } else {
+        this.logger.error(`❌ Failed to initialize ${config.name} provider after all attempts`);
+      }
+    }
+
+    const allProvidersReady = successCount === configs.length;
+    
+    if (allProvidersReady) {
+      this.logger.success(`🎯 All ${successCount} blockchain providers ready!`);
+    } else {
+      this.logger.warn(`⚠️ Only ${successCount}/${configs.length} providers initialized`);
+    }
+
+    return allProvidersReady;
+  }
+
+  private async createProviderWithFallback(networkName: string, rpcUrls: string[]): Promise<ethers.providers.BaseProvider | null> {
+    for (let i = 0; i < rpcUrls.length; i++) {
+      const rpcUrl = rpcUrls[i];
+      
+      for (let attempt = 1; attempt <= this.retryAttempts; attempt++) {
+        try {
+          this.logger.debug(`🔄 Testing ${networkName} RPC ${i + 1}: ${rpcUrl} (attempt ${attempt})`);
+
+          // Create provider with timeout
+          const provider = new ethers.providers.JsonRpcProvider({
+            url: rpcUrl,
+            timeout: 10000 // 10 second timeout
+          });
+
+          // Test provider connectivity
+          const network = await Promise.race([
+            provider.getNetwork(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 8000))
+          ]);
+
+          // Verify we can get latest block
+          const blockNumber = await provider.getBlockNumber();
+          
+          this.logger.success(`✅ ${networkName} provider connected: Network ${network.name} (${network.chainId}), Block ${blockNumber}`);
+          
+          return provider;
+
+        } catch (error) {
+          this.logger.warn(`⚠️ ${networkName} RPC ${i + 1} attempt ${attempt} failed: ${error.message}`);
+          
+          if (attempt < this.retryAttempts) {
+            await this.sleep(this.retryDelay * attempt); // Exponential backoff
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  getProvider(network: string): ethers.providers.BaseProvider | undefined {
+    return this.providers.get(network);
+  }
+
+  getAllProviders(): Map<string, ethers.providers.BaseProvider> {
+    return new Map(this.providers);
+  }
+
+  async testProviderConnectivity(): Promise<void> {
+    this.logger.info('🧪 Testing provider connectivity...');
+    
+    for (const [network, provider] of this.providers) {
+      try {
+        const blockNumber = await provider.getBlockNumber();
+        this.logger.success(`✅ ${network}: Block ${blockNumber}`);
+      } catch (error) {
+        this.logger.error(`❌ ${network}: ${error.message}`);
+      }
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+}
+
+2. Fixed Blockchain Monitor with Proper Startup
+
+typescript
+// services/blockchainMonitor.ts - Enhanced with provider dependency
+import { BlockchainProviders } from './blockchainProviders';
+import { Logger } from '../utils/logger';
+
+export class BlockchainMonitor {
+  private providers: BlockchainProviders;
+  private logger = new Logger('BlockchainMonitor');
+  private isRunning = false;
+  private listeners: Map<string, any[]> = new Map();
+
+  constructor() {
+    this.providers = new BlockchainProviders();
+  }
+
+  async start(): Promise<boolean> {
+    try {
+      this.logger.info('🚀 Starting blockchain monitor...');
+
+      // CRITICAL: Initialize providers first
+      const providersReady = await this.providers.initializeProviders();
+      
+      if (!providersReady) {
+        this.logger.error('❌ Cannot start blockchain monitor: Provider initialization failed');
+        return false;
+      }
+
+      // Test connectivity
+      await this.providers.testProviderConnectivity();
+
+      // Start monitoring for each network
+      await this.startNetworkMonitoring();
+
+      this.isRunning = true;
+      this.logger.success('🎯 Blockchain monitor started successfully!');
+      
+      return true;
+
+    } catch (error) {
+      this.logger.error('❌ Failed to start blockchain monitor:', error);
+      return false;
+    }
+  }
+
+  private async startNetworkMonitoring(): Promise<void> {
+    const networks = ['ethereum', 'bsc'];
+    
+    for (const network of networks) {
+      const provider = this.providers.getProvider(network);
+      
+      if (!provider) {
+        this.logger.warn(`⚠️ Skipping ${network} monitoring - provider not available`);
+        continue;
+      }
+
+      try {
+        // Listen for new blocks
+        provider.on('block', (blockNumber) => {
+          this.logger.debug(`📦 New ${network} block: ${blockNumber}`);
+          this.scanBlockForNewTokens(network, blockNumber);
+        });
+
+        // Start listening immediately
+        const currentBlock = await provider.getBlockNumber();
+        this.logger.success(`🔍 Started monitoring ${network} from block ${currentBlock}`);
+
+        // Store listener for cleanup
+        const listeners = this.listeners.get(network) || [];
+        listeners.push(provider);
+        this.listeners.set(network, listeners);
+
+      } catch (error) {
+        this.logger.error(`❌ Failed to start ${network} monitoring:`, error);
+      }
+    }
+  }
+
+  private async scanBlockForNewTokens(network: string, blockNumber: number): Promise<void> {
+    try {
+      const provider = this.providers.getProvider(network);
+      if (!provider) return;
+
+      // Get block with transactions
+      const block = await provider.getBlockWithTransactions(blockNumber);
+      if (!block) return;
+
+      // Scan for token creation transactions
+      const tokenCreations = block.transactions.filter(tx => 
+        this.isTokenCreationTransaction(tx)
+      );
+
+      if (tokenCreations.length > 0) {
+        this.logger.info(`🎯 Found ${tokenCreations.length} potential new tokens in ${network} block ${blockNumber}`);
+        
+        for (const tx of tokenCreations) {
+          await this.processNewTokenTransaction(network, tx);
+        }
+      }
+
+    } catch (error) {
+      this.logger.error(`❌ Error scanning ${network} block ${blockNumber}:`, error);
+    }
+  }
+
+  private isTokenCreationTransaction(tx: any): boolean {
+    // Check for token creation patterns
+    return (
+      tx.data && tx.data.length > 10 && // Has contract creation data
+      tx.to === null && // Contract creation (to: null)
+      tx.data.includes('608060405234') // Common Solidity contract bytecode pattern
+    );
+  }
+
+  private async processNewTokenTransaction(network: string, tx: any): Promise<void> {
+    try {
+      this.logger.info(`🔍 Processing potential token creation: ${tx.hash}`);
+      
+      // Get transaction receipt to find contract address
+      const provider = this.providers.getProvider(network);
+      if (!provider) return;
+
+      const receipt = await provider.getTransactionReceipt(tx.hash);
+      if (!receipt || !receipt.contractAddress) return;
+
+      const tokenAddress = receipt.contractAddress;
+      this.logger.success(`🎯 New token contract detected: ${tokenAddress} on ${network}`);
+
+      // Emit event for token analysis
+      this.emit('newTokenDetected', {
+        address: tokenAddress,
+        network: network,
+        transactionHash: tx.hash,
+        blockNumber: receipt.blockNumber,
+        detectedAt: Date.now()
+      });
+
+    } catch (error) {
+      this.logger.error(`❌ Error processing token transaction:`, error);
+    }
+  }
+
+  getStatus(): any {
+    return {
+      isRunning: this.isRunning,
+      providersCount: this.providers.getAllProviders().size,
+      activeNetworks: Array.from(this.listeners.keys())
+    };
+  }
+
+  stop(): void {
+    this.logger.info('🛑 Stopping blockchain monitor...');
+    
+    // Remove all listeners
+    for (const [network, listeners] of this.listeners) {
+      listeners.forEach(provider => {
+        provider.removeAllListeners();
+      });
+    }
+    
+    this.listeners.clear();
+    this.isRunning = false;
+    this.logger.success('✅ Blockchain monitor stopped');
+  }
+}
+
+3. Fixed Routes.ts Startup Integration
+
+typescript
+// routes.ts - Fixed startup sequence around line 2174
+import { BlockchainMonitor } from './services/blockchainMonitor';
+import { Logger } from './utils/logger';
+
+export class TokenRoutes {
+  private blockchainMonitor: BlockchainMonitor;
+  private logger = new Logger('TokenRoutes');
+
+  constructor() {
+    this.blockchainMonitor = new BlockchainMonitor();
+    
+    // Listen for new token detection events
+    this.blockchainMonitor.on('newTokenDetected', (tokenData) => {
+      this.handleNewTokenDetected(tokenData);
+    });
+  }
+
+  /**
+   * CRITICAL FIX: Proper async startup sequence
+   * This method should be called during application startup
+   */
+  async initializeServices(): Promise<boolean> {
+    try {
+      this.logger.info('🚀 Initializing TokenRoutes services...');
+
+      // CRITICAL: Properly await blockchain monitor startup
+      const monitorStarted = await this.blockchainMonitor.start();
+      
+      if (!monitorStarted) {
+        this.logger.error('❌ Failed to start blockchain monitor - new token detection unavailable');
+        return false;
+      }
+
+      // Log successful startup
+      const status = this.blockchainMonitor.getStatus();
+      this.logger.success('✅ TokenRoutes initialized successfully:', {
+        monitorRunning: status.isRunning,
+        providersActive: status.providersCount,
+        networksMonitored: status.activeNetworks
+      });
+
+      return true;
+
+    } catch (error) {
+      this.logger.error('❌ TokenRoutes initialization failed:', error);
+      return false;
+    }
+  }
+
+  /**
+   * Handle newly detected tokens from blockchain monitor
+   */
+  private async handleNewTokenDetected(tokenData: any): Promise<void> {
+    try {
+      this.logger.info(`🎯 New token detected: ${tokenData.address} on ${tokenData.network}`);
+
+      // Fetch additional token data
+      const enhancedTokenData = await this.fetchTokenMetadata(tokenData);
+
+      // FIXED: Properly await the analysis with corrected getEnhancedScoring
+      const analyzedToken = await this.analyzeNewToken(enhancedTokenData);
+
+      // Broadcast to frontend
+      this.websocketService.broadcast('new_token_detected', analyzedToken);
+
+      // Store in database
+      await this.storeNewToken(analyzedToken);
+
+      this.logger.success(`✅ New token processed: ${analyzedToken.symbol} → ${analyzedToken.potentialScore}% potential`);
+
+    } catch (error) {
+      this.logger.error(`❌ Failed to process new token ${tokenData.address}:`, error);
+    }
+  }
+
+  private async fetchTokenMetadata(tokenData: any): Promise<any> {
+    // Fetch token metadata from the blockchain
+    // Implementation depends on your existing token data fetching logic
+    return {
+      ...tokenData,
+      // Add fetched metadata
+      fetchedAt: Date.now()
+    };
+  }
+
+  // Status endpoint to check blockchain monitor
+  async getBlockchainMonitorStatus(): Promise<any> {
+    return {
+      monitor: this.blockchainMonitor.getStatus(),
+      timestamp: Date.now()
+    };
+  }
+}
+
+4. Application Startup Integration
+
+typescript
+// server/index.ts or app.ts - Main application startup
+import { TokenRoutes } from './routes';
+import { Logger } from './utils/logger';
+
+const logger = new Logger('Application');
+
+async function startApplication(): Promise<void> {
+  try {
+    logger.info('🚀 Starting TX Sniper application...');
+
+    // Initialize routes and services
+    const tokenRoutes = new TokenRoutes();
+
+    // CRITICAL: Initialize blockchain monitor during startup
+    const servicesReady = await tokenRoutes.initializeServices();
+    
+    if (!servicesReady) {
+      logger.error('❌ Critical services failed to initialize');
+      process.exit(1);
+    }
+
+    // Start HTTP server
+    const server = app.listen(PORT, () => {
+      logger.success(`🌐 TX Sniper server running on port ${PORT}`);
+    });
+
+    // Graceful shutdown
+    process.on('SIGTERM', async () => {
+      logger.info('🛑 Shutting down gracefully...');
+      server.close();
+      // Additional cleanup
+    });
+
+    logger.success('🎯 TX Sniper fully operational!');
+
+  } catch (error) {
+    logger.error('❌ Application startup failed:', error);
+    process.exit(1);
+  }
+}
+
+// Start the application
+startApplication();
+
+5. Environment Configuration
+
+bash
+# .env - Add RPC configuration
+ETHEREUM_RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_ALCHEMY_KEY
+BSC_RPC_URL=https://bsc-dataseed1.binance.org/
+PROVIDER_TIMEOUT=10000
+PROVIDER_RETRY_ATTEMPTS=3
+PROVIDER_RETRY_DELAY=5000
+
+# Optional: Backup RPC URLs
+ETHEREUM_RPC_BACKUP_1=https://cloudflare-eth.com
+ETHEREUM_RPC_BACKUP_2=https://ethereum.publicnode.com
+BSC_RPC_BACKUP_1=https://bsc-dataseed2.binance.org/
+BSC_RPC_BACKUP_2=https://bsc.publicnode.com
+
+🧪 Test the Fix
+
+Add this test to verify everything works:
+
+typescript
+// Test the complete fix
+async function testBlockchainMonitorFix(): Promise<void> {
+  const logger = new Logger('Test');
+  
+  logger.info('🧪 Testing blockchain monitor fix...');
+  
+  const routes = new TokenRoutes();
+  const success = await routes.initializeServices();
+  
+  if (success) {
+    logger.success('✅ Blockchain monitor test PASSED');
+    
+    const status = await routes.getBlockchainMonitorStatus();
+    logger.info('📊 Monitor Status:', status);
+  } else {
+    logger.error('❌ Blockchain monitor test FAILED');
+  }
+}
+
+// Run test
+testBlockchainMonitorFix();
+
+✅ Expected Results After Fix
+Startup Logs Should Show:
+
+text
+🚀 Starting TX Sniper application...
+🔧 Initializing blockchain providers...
+✅ ethereum provider initialized successfully  
+✅ bsc provider initialized successfully
+🎯 All 2 blockchain providers ready!
+🚀 Starting blockchain monitor...
+🔍 Started monitoring ethereum from block 18500000
+🔍 Started monitoring bsc from block 32100000  
+🎯 Blockchain monitor started successfully!
+✅ TokenRoutes initialized successfully
+
+When New Tokens Are Detected:
+
+text
+🎯 New token contract detected: 0xabcd1234... on ethereum
+🎯 New token detected: 0xabcd1234... on ethereum
+✅ New token processed: NEWCOIN → 68% potential
+
+🎯 Implementation Steps
+
+    Replace provider initialization with robust fallback system
+
+    Update blockchain monitor with proper async startup
+
+    Fix routes.ts startup to properly await monitor initialization
+
+    Add environment configuration with RPC URLs
+
+    Test the complete system with verification script
+
+    Monitor logs for successful startup messages
+
+Result: Your blockchain monitor will finally start properly, connect to Ethereum and BSC networks, and begin detecting new token launches in real-time, solving the "only 7 old tokens" issue and enabling continuous new token discovery for your TX Sniper system.

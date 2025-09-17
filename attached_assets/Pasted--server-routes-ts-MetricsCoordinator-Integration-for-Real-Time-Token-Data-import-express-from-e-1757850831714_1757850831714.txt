@@ -1,0 +1,341 @@
+// server/routes.ts - MetricsCoordinator Integration for Real-Time Token Data
+import express from 'express';
+import { WebSocketServer } from 'ws';
+import { metricsCoordinator } from './services/metricsCoordinator';
+import { Logger } from './utils/logger';
+
+const router = express.Router();
+const logger = new Logger('Routes');
+
+// Initialize MetricsCoordinator
+let coordinatorInitialized = false;
+
+const initializeCoordinator = async () => {
+  if (!coordinatorInitialized) {
+    await metricsCoordinator.init();
+    coordinatorInitialized = true;
+    logger.info('🎯 MetricsCoordinator initialized in routes');
+  }
+};
+
+// WebSocket server instance (to be attached to main server)
+let wss: WebSocketServer;
+
+export const attachWebSocketServer = (webSocketServer: WebSocketServer) => {
+  wss = webSocketServer;
+  logger.info('📡 WebSocket server attached to routes');
+};
+
+// WebSocket broadcast helper
+const broadcastUpdate = (update: any) => {
+  if (!wss) return;
+  
+  const message = JSON.stringify({
+    type: 'token_metric_update',
+    timestamp: Date.now(),
+    data: update
+  });
+
+  let broadcastCount = 0;
+  wss.clients.forEach(client => {
+    if (client.readyState === 1) { // WebSocket.OPEN
+      client.send(message);
+      broadcastCount++;
+    }
+  });
+
+  if (broadcastCount > 0) {
+    logger.debug(`📡 Broadcasted update to ${broadcastCount} clients for ${update.tokenAddress}`);
+  }
+};
+
+// Subscribe to MetricsCoordinator events for real-time broadcasting
+const setupCoordinatorEvents = () => {
+  metricsCoordinator.on('update', (update) => {
+    logger.info(`📊 Metrics update: ${update.tokenAddress.substring(0, 8)} - $${update.price?.toFixed(8) || 0}`);
+    broadcastUpdate(update);
+  });
+
+  metricsCoordinator.on('error', (error) => {
+    logger.error('❌ MetricsCoordinator error:', error);
+  });
+
+  metricsCoordinator.on('newToken', (tokenInfo) => {
+    logger.info(`🆕 New token tracked: ${tokenInfo.address.substring(0, 8)} on ${tokenInfo.network}`);
+  });
+};
+
+// Initialize everything
+initializeCoordinator().then(() => {
+  setupCoordinatorEvents();
+});
+
+// POST /api/tokens - Enhanced token creation with immediate tracking
+router.post('/api/tokens', async (req, res) => {
+  try {
+    const { address, network, name, symbol } = req.body;
+    
+    if (!address || !network) {
+      return res.status(400).json({ 
+        error: 'Missing required fields: address and network' 
+      });
+    }
+
+    logger.info(`🎯 Adding new token: ${address.substring(0, 8)} on ${network}`);
+
+    // Ensure coordinator is initialized
+    await initializeCoordinator();
+
+    // CRITICAL: Immediately track token with MetricsCoordinator
+    // This will race both LiveTokenDataBridge and MetricsFetchQueue for immediate data
+    metricsCoordinator.trackToken(address, network);
+
+    // Store token in database (preserve existing logic)
+    // const token = await TokenModel.create({ address, network, name, symbol });
+
+    // Immediately attempt to fetch initial metrics
+    setTimeout(async () => {
+      try {
+        const initialMetrics = await metricsCoordinator.getOrFetch(address, network);
+        if (initialMetrics && initialMetrics.price > 0) {
+          logger.info(`⚡ Initial metrics fetched for ${address.substring(0, 8)}: $${initialMetrics.price.toFixed(8)}`);
+        }
+      } catch (error) {
+        logger.warn(`⚠️ Initial metrics fetch failed for ${address.substring(0, 8)}: ${error.message}`);
+      }
+    }, 1000);
+
+    res.status(201).json({ 
+      success: true,
+      message: 'Token tracked successfully',
+      address,
+      network,
+      tracked: true
+    });
+
+  } catch (error) {
+    logger.error('❌ Token creation error:', error);
+    res.status(500).json({ 
+      error: 'Failed to track token',
+      details: error.message 
+    });
+  }
+});
+
+// GET /api/tokens/recent - Replace old metrics fetching
+router.get('/api/tokens/recent', async (req, res) => {
+  try {
+    const { address, network, limit = 20 } = req.query;
+
+    await initializeCoordinator();
+
+    if (address && network) {
+      // Single token metrics request
+      let metrics = await metricsCoordinator.get(address as string);
+      
+      if (!metrics || metrics.price === 0) {
+        logger.info(`🔄 No cached metrics for ${(address as string).substring(0, 8)}, fetching live...`);
+        metrics = await metricsCoordinator.getOrFetch(address as string, network as string);
+      }
+
+      if (!metrics) {
+        return res.status(404).json({ 
+          error: 'Metrics not found',
+          address,
+          network 
+        });
+      }
+
+      return res.json({ 
+        address, 
+        network, 
+        metrics,
+        cached: metrics.source === 'cache',
+        timestamp: Date.now()
+      });
+    }
+
+    // Multiple tokens request - get all tracked tokens
+    const trackedTokens = metricsCoordinator.getTrackedTokens();
+    const recentTokens = [];
+
+    for (const tokenAddress of trackedTokens.slice(0, parseInt(limit as string))) {
+      const metrics = await metricsCoordinator.get(tokenAddress);
+      if (metrics) {
+        recentTokens.push({
+          address: tokenAddress,
+          metrics,
+          lastUpdate: metrics.timestamp
+        });
+      }
+    }
+
+    res.json({ 
+      tokens: recentTokens,
+      total: trackedTokens.length,
+      timestamp: Date.now()
+    });
+
+  } catch (error) {
+    logger.error('❌ Recent tokens fetch error:', error);
+    res.status(500).json({ 
+      error: 'Failed to fetch recent tokens',
+      details: error.message 
+    });
+  }
+});
+
+// GET /api/tokens/:address/metrics - Individual token metrics
+router.get('/api/tokens/:address/metrics', async (req, res) => {
+  try {
+    const { address } = req.params;
+    const { network = 'ethereum', force = false } = req.query;
+
+    await initializeCoordinator();
+
+    let metrics = null;
+
+    if (force === 'true') {
+      // Force fresh fetch
+      metrics = await metricsCoordinator.getOrFetch(address, network as string);
+    } else {
+      // Try cache first, then fetch if needed
+      metrics = await metricsCoordinator.get(address);
+      if (!metrics || metrics.price === 0) {
+        metrics = await metricsCoordinator.getOrFetch(address, network as string);
+      }
+    }
+
+    if (!metrics) {
+      return res.status(404).json({ 
+        error: 'Token metrics not available',
+        address 
+      });
+    }
+
+    res.json({
+      address,
+      network,
+      metrics,
+      hasRealData: metrics.price > 0 && metrics.liquidity > 0,
+      timestamp: Date.now()
+    });
+
+  } catch (error) {
+    logger.error(`❌ Token metrics fetch error for ${req.params.address}:`, error);
+    res.status(500).json({ 
+      error: 'Failed to fetch token metrics',
+      details: error.message 
+    });
+  }
+});
+
+// GET /api/status - Enhanced status with coordinator statistics
+router.get('/api/status', async (req, res) => {
+  try {
+    await initializeCoordinator();
+
+    const coordinatorStatus = await metricsCoordinator.getStatus();
+    const systemStatus = {
+      server: {
+        uptime: process.uptime(),
+        memory: process.memoryUsage(),
+        timestamp: Date.now()
+      },
+      coordinator: coordinatorStatus,
+      websocket: {
+        connected: wss ? wss.clients.size : 0,
+        active: !!wss
+      }
+    };
+
+    res.json(systemStatus);
+
+  } catch (error) {
+    logger.error('❌ Status fetch error:', error);
+    res.status(500).json({ 
+      error: 'Failed to fetch system status',
+      details: error.message 
+    });
+  }
+});
+
+// POST /api/tokens/:address/refresh - Force refresh token metrics
+router.post('/api/tokens/:address/refresh', async (req, res) => {
+  try {
+    const { address } = req.params;
+    const { network = 'ethereum' } = req.body;
+
+    await initializeCoordinator();
+
+    logger.info(`🔄 Force refreshing metrics for ${address.substring(0, 8)}`);
+
+    // Force fresh fetch
+    const metrics = await metricsCoordinator.getOrFetch(address, network);
+
+    if (!metrics) {
+      return res.status(404).json({ 
+        error: 'Failed to refresh token metrics',
+        address 
+      });
+    }
+
+    res.json({
+      success: true,
+      address,
+      network,
+      metrics,
+      refreshed: true,
+      timestamp: Date.now()
+    });
+
+  } catch (error) {
+    logger.error(`❌ Token refresh error for ${req.params.address}:`, error);
+    res.status(500).json({ 
+      error: 'Failed to refresh token metrics',
+      details: error.message 
+    });
+  }
+});
+
+// WebSocket connection handler (call this from your main server)
+export const handleWebSocketConnection = (ws: any, req: any) => {
+  logger.info('📡 New WebSocket connection established');
+
+  // Send initial status
+  ws.send(JSON.stringify({
+    type: 'connection_established',
+    timestamp: Date.now(),
+    message: 'Connected to TX Sniper real-time data feed'
+  }));
+
+  // Handle client messages
+  ws.on('message', (data: string) => {
+    try {
+      const message = JSON.parse(data);
+      
+      if (message.type === 'subscribe_token' && message.address) {
+        logger.info(`📡 Client subscribed to ${message.address.substring(0, 8)}`);
+        
+        // Send current metrics if available
+        metricsCoordinator.get(message.address).then(metrics => {
+          if (metrics) {
+            ws.send(JSON.stringify({
+              type: 'token_metric_update',
+              data: { tokenAddress: message.address, ...metrics },
+              timestamp: Date.now()
+            }));
+          }
+        });
+      }
+    } catch (error) {
+      logger.warn('⚠️ Invalid WebSocket message received:', error);
+    }
+  });
+
+  ws.on('close', () => {
+    logger.info('📡 WebSocket connection closed');
+  });
+};
+
+export default router;

@@ -1,0 +1,206 @@
+import requests
+import time
+import json
+import threading
+from collections import defaultdict
+from datetime import datetime, timedelta
+import websocket
+import asyncio
+
+class AdvancedDexScreenerClient:
+    def __init__(self):
+        self.base_url = "https://api.dexscreener.com"
+        self.session = requests.Session()
+        
+        # Rate limiting tracking
+        self.calls_60 = []  # For profile/boost endpoints
+        self.calls_300 = []  # For pairs endpoints
+        self.lock = threading.Lock()
+        
+        # Caching system
+        self.cache = {}
+        self.cache_ttl = {}
+        self.default_ttl = 300  # 5 minutes default cache
+        
+        # Batch request queue
+        self.batch_queue = []
+        self.batch_size = 30  # Max tokens per batch request
+
+    def _clean_old_calls(self, calls_list, time_window=60):
+        """Remove API calls older than time window"""
+        current_time = time.time()
+        return [call for call in calls_list if current_time - call < time_window]
+
+    def _wait_if_needed(self, endpoint_type='300'):
+        """Intelligent rate limiting with minimal delays"""
+        with self.lock:
+            current_time = time.time()
+            
+            if endpoint_type == '60':
+                self.calls_60 = self._clean_old_calls(self.calls_60)
+                if len(self.calls_60) >= 60:
+                    sleep_time = 61 - (current_time - self.calls_60[0])
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+                        self.calls_60 = self._clean_old_calls(self.calls_60)
+                self.calls_60.append(current_time)
+                
+            else:  # 300 requests/minute
+                self.calls_300 = self._clean_old_calls(self.calls_300)
+                if len(self.calls_300) >= 300:
+                    sleep_time = 61 - (current_time - self.calls_300[0])
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+                        self.calls_300 = self._clean_old_calls(self.calls_300)
+                self.calls_300.append(current_time)
+
+    def _get_cached_or_fetch(self, cache_key, fetch_func, ttl=None):
+        """Cache-aside pattern implementation"""
+        ttl = ttl or self.default_ttl
+        current_time = time.time()
+        
+        # Check if cached and not expired
+        if (cache_key in self.cache and 
+            cache_key in self.cache_ttl and 
+            current_time < self.cache_ttl[cache_key]):
+            return self.cache[cache_key]
+        
+        # Fetch fresh data
+        data = fetch_func()
+        
+        # Cache the result
+        self.cache[cache_key] = data
+        self.cache_ttl[cache_key] = current_time + ttl
+        
+        return data
+
+    def get_token_pairs_batch(self, token_addresses, cache_ttl=300):
+        """Batch multiple token requests to minimize API calls"""
+        if len(token_addresses) > 30:
+            # Split into chunks of 30 (API limit)
+            results = []
+            for i in range(0, len(token_addresses), 30):
+                chunk = token_addresses[i:i+30]
+                results.extend(self.get_token_pairs_batch(chunk, cache_ttl))
+            return results
+        
+        cache_key = f"batch_{'_'.join(sorted(token_addresses))}"
+        
+        def fetch_batch():
+            self._wait_if_needed('300')
+            addresses_str = ','.join(token_addresses)
+            url = f"{self.base_url}/latest/dex/tokens/{addresses_str}"
+            
+            response = self.session.get(url)
+            response.raise_for_status()
+            return response.json()
+        
+        return self._get_cached_or_fetch(cache_key, fetch_batch, cache_ttl)
+
+    def get_pair_data(self, chain_id, pair_id, cache_ttl=60):
+        """Get specific pair data with short-term caching"""
+        cache_key = f"pair_{chain_id}_{pair_id}"
+        
+        def fetch_pair():
+            self._wait_if_needed('300')
+            url = f"{self.base_url}/latest/dex/pairs/{chain_id}/{pair_id}"
+            response = self.session.get(url)
+            response.raise_for_status()
+            return response.json()
+        
+        return self._get_cached_or_fetch(cache_key, fetch_pair, cache_ttl)
+
+    def get_token_profiles(self, cache_ttl=600):
+        """Get latest token profiles with longer caching"""
+        cache_key = "latest_profiles"
+        
+        def fetch_profiles():
+            self._wait_if_needed('60')
+            url = f"{self.base_url}/token-profiles/latest/v1"
+            response = self.session.get(url)
+            response.raise_for_status()
+            return response.json()
+        
+        return self._get_cached_or_fetch(cache_key, fetch_profiles, cache_ttl)
+
+    def search_pairs_with_retry(self, query, max_retries=3, backoff_factor=2):
+        """Search with exponential backoff retry mechanism"""
+        for attempt in range(max_retries):
+            try:
+                self._wait_if_needed('300')
+                url = f"{self.base_url}/latest/dex/search/?q={query}"
+                response = self.session.get(url, timeout=10)
+                
+                if response.status_code == 429:  # Rate limited
+                    wait_time = backoff_factor ** attempt
+                    time.sleep(wait_time)
+                    continue
+                    
+                response.raise_for_status()
+                return response.json()
+                
+            except requests.exceptions.RequestException as e:
+                if attempt == max_retries - 1:
+                    raise e
+                time.sleep(backoff_factor ** attempt)
+        
+        raise Exception("Max retries exceeded")
+
+# Alternative: WebSocket Connection for Real-time Data
+class DexScreenerWebSocketClient:
+    def __init__(self):
+        self.ws = None
+        self.data_handlers = []
+
+    def connect_websocket(self, on_message_callback):
+        """Connect to DexScreener WebSocket for real-time data"""
+        def on_message(ws, message):
+            data = json.loads(message)
+            on_message_callback(data)
+
+        def on_error(ws, error):
+            print(f"WebSocket error: {error}")
+
+        def on_close(ws, close_status_code, close_msg):
+            print("WebSocket connection closed")
+
+        # Note: This is a conceptual implementation
+        # DexScreener's actual WebSocket endpoint would need to be confirmed
+        self.ws = websocket.WebSocketApp(
+            "wss://api.dexscreener.com/ws",  # Hypothetical endpoint
+            on_message=on_message,
+            on_error=on_error,
+            on_close=on_close
+        )
+        
+        self.ws.run_forever()
+
+# Usage Examples and Best Practices
+def main():
+    client = AdvancedDexScreenerClient()
+    
+    # Example 1: Batch token requests (most efficient)
+    token_addresses = [
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",  # USDC
+        "0xdac17f958d2ee523a2206206994597c13d831ec7",  # USDT
+        "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599"   # WBTC
+    ]
+    
+    try:
+        batch_data = client.get_token_pairs_batch(token_addresses)
+        print("Batch data retrieved successfully")
+        
+        # Example 2: Individual pair data with caching
+        pair_data = client.get_pair_data("ethereum", "0x...")
+        
+        # Example 3: Token profiles (cached for 10 minutes)
+        profiles = client.get_token_profiles(cache_ttl=600)
+        
+        # Example 4: Search with retry mechanism
+        search_results = client.search_pairs_with_retry("PEPE")
+        
+    except Exception as e:
+        print(f"Error: {e}")
+
+if __name__ == "__main__":
+    main()

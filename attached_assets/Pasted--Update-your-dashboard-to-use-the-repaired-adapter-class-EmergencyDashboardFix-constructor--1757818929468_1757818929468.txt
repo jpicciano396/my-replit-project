@@ -1,0 +1,91 @@
+// Update your dashboard to use the repaired adapter
+class EmergencyDashboardFix {
+  constructor() {
+    this.retryCount = 0;
+    this.maxRetries = 5;
+    this.retryDelay = 10000; // 10 seconds
+    
+    this.startEmergencyDataFeed();
+  }
+
+  async startEmergencyDataFeed() {
+    console.log('🚨 Starting emergency dashboard data feed...');
+    
+    const fetchData = async () => {
+      try {
+        // Use the repaired adapter
+        const tokens = this.getCurrentTokenAddresses();
+        
+        for (const tokenAddress of tokens) {
+          const data = await dynamicPriceVolatilityBridge.fetchEnhancedTokenData(tokenAddress);
+          
+          if (data && data.price > 0) {
+            this.updateDashboardElement(tokenAddress, data);
+            this.retryCount = 0; // Reset on success
+          } else {
+            console.warn(`⚠️ No data for ${tokenAddress.substring(0, 8)}`);
+          }
+        }
+        
+      } catch (error) {
+        console.error('❌ Emergency data feed error:', error);
+        this.handleFetchError();
+      }
+    };
+
+    // Start immediately and then every 15 seconds
+    await fetchData();
+    setInterval(fetchData, 15000);
+  }
+
+  updateDashboardElement(tokenAddress, data) {
+    const tokenRow = document.querySelector(`[data-token="${tokenAddress}"]`);
+    
+    if (tokenRow) {
+      // Update price
+      const priceElement = tokenRow.querySelector('.token-price');
+      if (priceElement && data.price > 0) {
+        priceElement.textContent = `$${data.price.toFixed(8)}`;
+        priceElement.style.color = '#00ff88'; // Green for working data
+      }
+      
+      // Update liquidity
+      const liquidityElement = tokenRow.querySelector('.token-liquidity');
+      if (liquidityElement && data.liquidity > 0) {
+        const liq = data.liquidity > 1000000 ? 
+          `$${(data.liquidity/1000000).toFixed(1)}M` : 
+          `$${(data.liquidity/1000).toFixed(0)}K`;
+        liquidityElement.textContent = liq;
+        liquidityElement.style.color = '#00ff88';
+      }
+      
+      // Update volatility
+      const volatilityElement = tokenRow.querySelector('.token-volatility');
+      if (volatilityElement && data.volatility && data.volatility['1h']) {
+        const vol = data.volatility['1h'].value;
+        volatilityElement.textContent = `${vol.toFixed(1)}%`;
+        volatilityElement.style.color = vol > 0 ? '#ffaa00' : '#888';
+      }
+      
+      console.log(`✅ Dashboard updated: ${tokenAddress.substring(0, 8)} - $${data.price.toFixed(8)}`);
+    }
+  }
+
+  getCurrentTokenAddresses() {
+    // Extract token addresses from your current dashboard
+    const tokenRows = document.querySelectorAll('[data-token]');
+    return Array.from(tokenRows).map(row => row.getAttribute('data-token'));
+  }
+
+  handleFetchError() {
+    this.retryCount++;
+    if (this.retryCount < this.maxRetries) {
+      console.log(`🔄 Retrying in ${this.retryDelay/1000}s (attempt ${this.retryCount}/${this.maxRetries})`);
+    } else {
+      console.error('🚨 Max retries exceeded - system needs manual intervention');
+    }
+  }
+}
+
+// Initialize emergency dashboard fix
+const emergencyDashboard = new EmergencyDashboardFix();

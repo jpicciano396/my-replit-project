@@ -1,0 +1,307 @@
+Based on your issue with multiple token producers polluting the stream with Solana/TON tokens, here's the complete 3-layer filtering system to ensure only ETH/BSC tokens get through:
+Layer 1: Chain Filter Utility (Create New File)
+
+typescript
+// server/utils/chainFilter.ts
+export class ChainFilter {
+  private static readonly ALLOWED_CHAINS = {
+    ethereum: ['1', 'ethereum', 'eth', 'mainnet'],
+    bsc: ['56', 'bsc', 'binance', 'bnb', 'bep20']
+  };
+
+  private static readonly BLOCKED_CHAINS = [
+    'solana', 'sol', 'ton', 'toncoin', 'polygon', 'matic', 
+    'avalanche', 'avax', 'fantom', 'ftm', 'arbitrum', 'arb',
+    'optimism', 'op', 'base', 'cronos', 'cro'
+  ];
+
+  public static isAllowedToken(token: any): boolean {
+    const chainId = token.chainId?.toString().toLowerCase();
+    const chain = token.chain?.toLowerCase();
+    const network = token.network?.toLowerCase();
+
+    // Check if explicitly blocked first
+    if (this.isBlockedChain(chainId) || this.isBlockedChain(chain) || this.isBlockedChain(network)) {
+      console.log(`🚫 BLOCKED: ${token.symbol} from chain: ${chain || chainId}`);
+      return false;
+    }
+
+    // Check if explicitly allowed
+    const isAllowed = this.isEthereumToken(token) || this.isBscToken(token);
+    
+    if (isAllowed) {
+      console.log(`✅ ALLOWED: ${token.symbol} from chain: ${chain || chainId}`);
+    } else {
+      console.log(`🚫 REJECTED: ${token.symbol} from unknown chain: ${chain || chainId}`);
+    }
+    
+    return isAllowed;
+  }
+
+  private static isEthereumToken(token: any): boolean {
+    const identifiers = [token.chainId, token.chain, token.network]
+      .filter(Boolean)
+      .map(id => id.toString().toLowerCase());
+    
+    return identifiers.some(id => this.ALLOWED_CHAINS.ethereum.includes(id));
+  }
+
+  private static isBscToken(token: any): boolean {
+    const identifiers = [token.chainId, token.chain, token.network]
+      .filter(Boolean)
+      .map(id => id.toString().toLowerCase());
+    
+    return identifiers.some(id => this.ALLOWED_CHAINS.bsc.includes(id));
+  }
+
+  private static isBlockedChain(identifier: string): boolean {
+    if (!identifier) return false;
+    const normalized = identifier.toString().toLowerCase();
+    return this.BLOCKED_CHAINS.some(blocked => normalized.includes(blocked));
+  }
+
+  // Method to clean existing database
+  public static cleanTokenStream(tokens: any[]): any[] {
+    const cleaned = tokens.filter(token => this.isAllowedToken(token));
+    console.log(`📊 Filtered ${tokens.length} tokens down to ${cleaned.length} ETH/BSC tokens`);
+    return cleaned;
+  }
+}
+
+Layer 2: Update Token Ingestor (Modify Your Existing File)
+
+typescript
+// server/services/newTokenIngestor.ts
+import { ChainFilter } from '../utils/chainFilter';
+
+export class NewTokenIngestor {
+  private readonly CHAIN_FILTER_ENABLED = true;
+
+  // Replace your existing ingest method with this
+  public async ingestTokenData(tokens: any[]): Promise<void> {
+    if (!this.CHAIN_FILTER_ENABLED) {
+      console.log('⚠️  Chain filtering is DISABLED');
+      return this.processTokens(tokens);
+    }
+
+    // CRITICAL: Filter at ingestion point
+    const filteredTokens = ChainFilter.cleanTokenStream(tokens);
+    
+    if (filteredTokens.length === 0) {
+      console.log('🚫 No valid ETH/BSC tokens to process');
+      return;
+    }
+
+    return this.processTokens(filteredTokens);
+  }
+
+  // Replace your existing DexScreener handler
+  public async handleDexScreenerData(data: any): Promise<void> {
+    console.log('📡 Processing DexScreener data...');
+    
+    if (data.pairs && Array.isArray(data.pairs)) {
+      // Filter pairs before processing
+      const validPairs = data.pairs.filter(pair => {
+        const isValid = ChainFilter.isAllowedToken({
+          chainId: pair.chainId,
+          chain: pair.chain,
+          symbol: pair.baseToken?.symbol || 'UNKNOWN'
+        });
+        return isValid;
+      });
+
+      console.log(`📊 DexScreener: ${data.pairs.length} → ${validPairs.length} valid pairs`);
+      
+      if (validPairs.length > 0) {
+        await this.ingestTokenData(validPairs);
+      }
+    }
+  }
+
+  // Replace your existing stream handler
+  public async handleTokenStream(streamData: any): Promise<void> {
+    console.log('🔄 Processing token stream...');
+    
+    let tokens = [];
+    
+    // Handle different stream formats
+    if (streamData.tokens) {
+      tokens = streamData.tokens;
+    } else if (streamData.pairs) {
+      tokens = streamData.pairs;
+    } else if (Array.isArray(streamData)) {
+      tokens = streamData;
+    } else {
+      tokens = [streamData];
+    }
+
+    // Apply chain filter
+    const filteredTokens = tokens.filter(token => ChainFilter.isAllowedToken(token));
+    
+    if (filteredTokens.length > 0) {
+      await this.processTokens(filteredTokens);
+    }
+  }
+
+  private async processTokens(tokens: any[]): Promise<void> {
+    // Your existing token processing logic
+    for (const token of tokens) {
+      await this.enrichTokenData(token);
+      await this.broadcastToken(token);
+    }
+  }
+
+  private async enrichTokenData(token: any): Promise<void> {
+    // Your existing enrichment logic
+  }
+
+  private async broadcastToken(token: any): Promise<void> {
+    // Your existing broadcast logic
+  }
+}
+
+Layer 3: API Response Filter (Add to Your Routes)
+
+typescript
+// server/routes/tokenRoutes.ts (or wherever your API endpoints are)
+import { ChainFilter } from '../utils/chainFilter';
+
+export class TokenRoutes {
+  // Add this filter to ALL your token API endpoints
+  private filterTokenResponse(tokens: any[]): any[] {
+    return ChainFilter.cleanTokenStream(tokens);
+  }
+
+  // Example: Update your token stream endpoint
+  public async getTokenStream(req: any, res: any): Promise<void> {
+    try {
+      const rawTokens = await this.fetchTokensFromDatabase();
+      
+      // Layer 3: Final safety filter
+      const filteredTokens = this.filterTokenResponse(rawTokens);
+      
+      const response = {
+        tokens: filteredTokens,
+        meta: {
+          total: rawTokens.length,
+          filtered: filteredTokens.length,
+          rejected: rawTokens.length - filteredTokens.length,
+          allowedChains: ['ethereum', 'bsc']
+        }
+      };
+      
+      res.json(response);
+    } catch (error) {
+      console.error('Token stream error:', error);
+      res.status(500).json({ error: 'Failed to fetch token stream' });
+    }
+  }
+
+  // Add filter to any other token endpoints
+  public async getNewTokens(req: any, res: any): Promise<void> {
+    const tokens = await this.fetchNewTokens();
+    const filtered = this.filterTokenResponse(tokens);
+    res.json({ tokens: filtered });
+  }
+}
+
+Layer 4: Global Filter at Server Level
+
+typescript
+// server/index.ts (Add this to your main server file)
+import { ChainFilter } from './utils/chainFilter';
+
+// Add this global filter interceptor
+function setupGlobalTokenFilter() {
+  // Intercept all token data before processing
+  const originalEmit = process.emit;
+  
+  process.emit = function(event: any, ...args: any[]) {
+    if (event === 'tokenData' || event === 'newToken') {
+      const tokenData = args[0];
+      
+      if (Array.isArray(tokenData)) {
+        args[0] = ChainFilter.cleanTokenStream(tokenData);
+      } else if (tokenData && typeof tokenData === 'object') {
+        if (!ChainFilter.isAllowedToken(tokenData)) {
+          console.log('🚫 Global filter blocked token:', tokenData.symbol);
+          return false; // Block the event
+        }
+      }
+    }
+    
+    return originalEmit.call(this, event, ...args);
+  };
+}
+
+// Call this in your server startup
+setupGlobalTokenFilter();
+
+Critical Fix: Stop All Existing Processes
+
+bash
+# Kill any running processes that might be producing Solana/TON tokens
+pkill -f "node"
+pkill -f "ts-node"
+pkill -f "npm"
+
+# Clear any cached data
+rm -rf node_modules/.cache
+rm -rf dist/
+
+Restart Sequence
+
+bash
+# 1. Rebuild your project
+npm run build
+
+# 2. Restart with clean logs
+npm start 2>&1 | tee application.log
+
+# 3. Monitor the filtering in real-time
+tail -f application.log | grep -E "(BLOCKED|ALLOWED|REJECTED|📊)"
+
+Verification Script
+
+typescript
+// test/verifyChainFilter.ts
+import { ChainFilter } from '../server/utils/chainFilter';
+
+const testTokens = [
+  { symbol: 'WETH', chainId: '1', chain: 'ethereum' },
+  { symbol: 'CAKE', chainId: '56', chain: 'bsc' },
+  { symbol: 'SOL', chainId: 'solana', chain: 'solana' },
+  { symbol: 'TON', chainId: 'ton', chain: 'ton' },
+  { symbol: 'MATIC', chainId: '137', chain: 'polygon' }
+];
+
+console.log('🧪 Testing Chain Filter...');
+const filtered = ChainFilter.cleanTokenStream(testTokens);
+console.log(`✅ Expected: 2 tokens (WETH, CAKE)`);
+console.log(`✅ Actual: ${filtered.length} tokens`);
+console.log('Filtered tokens:', filtered.map(t => t.symbol));
+
+Expected Results After Implementation
+
+You should see logs like:
+
+text
+✅ ALLOWED: WETH from chain: ethereum
+✅ ALLOWED: CAKE from chain: bsc
+🚫 BLOCKED: BONK from chain: solana
+🚫 BLOCKED: TONCOIN from chain: ton
+📊 Filtered 100 tokens down to 15 ETH/BSC tokens
+
+Emergency Stop Command
+
+If tokens are still coming through:
+
+bash
+# Nuclear option - stop everything and restart
+sudo systemctl stop your-app
+pkill -9 -f "node"
+npm start
+
+This 3-layer system ensures bulletproof filtering - even if one layer fails, the others will catch unwanted tokens. The global filter at the process level will stop Solana/TON tokens at the very source before they can pollute your stream.
+
+Copy these code snippets into your respective files and restart your application immediately to stop the chain pollution.

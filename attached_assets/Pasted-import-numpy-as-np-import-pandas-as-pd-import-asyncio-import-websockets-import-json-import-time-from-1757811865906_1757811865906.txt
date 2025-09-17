@@ -1,0 +1,1227 @@
+import numpy as np
+import pandas as pd
+import asyncio
+import websockets
+import json
+import time
+from collections import deque, defaultdict
+from datetime import datetime, timedelta
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import train_test_split
+import talib
+import ccxt.async_support as ccxt
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import sqlite3
+import warnings
+warnings.filterwarnings('ignore')
+
+class AdvancedPatternScanner:
+    def __init__(self):
+        self.price_data = defaultdict(lambda: deque(maxlen=1000))
+        self.volume_data = defaultdict(lambda: deque(maxlen=1000))
+        self.pattern_cache = {}
+        self.ml_models = {}
+        self.scalers = {}
+        self.trade_history = []
+        self.profitable_patterns = {}
+        self.losing_patterns = {}
+        
+        # High-frequency parameters
+        self.scan_interval = 0.1  # 100ms scanning
+        self.execution_timeout = 0.05  # 50ms max execution time
+        self.max_positions = 10
+        self.risk_per_trade = 0.02  # 2% risk per trade
+        
+        # Pattern detection thresholds
+        self.momentum_threshold = 0.015  # 1.5% momentum
+        self.volume_spike_threshold = 2.0  # 2x average volume
+        self.volatility_threshold = 0.03  # 3% volatility
+        
+        # Initialize databases
+        self.init_databases()
+        
+        # Initialize ML models
+        self.init_ml_models()
+
+    def init_databases(self):
+        """Initialize SQLite databases for trade storage and pattern learning"""
+        # Main trading database
+        self.trade_conn = sqlite3.connect('hft_trades.db', check_same_thread=False)
+        self.trade_conn.execute('''
+            CREATE TABLE IF NOT EXISTS trades (
+                id INTEGER PRIMARY KEY,
+                token_address TEXT,
+                entry_price REAL,
+                exit_price REAL,
+                quantity REAL,
+                profit_loss REAL,
+                pattern_type TEXT,
+                confidence REAL,
+                timestamp REAL,
+                execution_time REAL,
+                successful INTEGER
+            )
+        ''')
+        
+        # Pattern database
+        self.pattern_conn = sqlite3.connect('patterns.db', check_same_thread=False)
+        self.pattern_conn.execute('''
+            CREATE TABLE IF NOT EXISTS patterns (
+                id INTEGER PRIMARY KEY,
+                token_address TEXT,
+                pattern_data TEXT,
+                pattern_type TEXT,
+                success_rate REAL,
+                avg_profit REAL,
+                frequency INTEGER,
+                last_seen REAL
+            )
+        ''')
+        
+        self.trade_conn.commit()
+        self.pattern_conn.commit()
+
+    def init_ml_models(self):
+        """Initialize machine learning models for pattern recognition"""
+        # Price movement prediction model
+        self.ml_models['price_movement'] = GradientBoostingClassifier(
+            n_estimators=100,
+            learning_rate=0.1,
+            max_depth=6,
+            random_state=42
+        )
+        
+        # Volume spike prediction model
+        self.ml_models['volume_spike'] = RandomForestClassifier(
+            n_estimators=50,
+            max_depth=8,
+            random_state=42
+        )
+        
+        # Pattern classification model
+        self.ml_models['pattern_classifier'] = GradientBoostingClassifier(
+            n_estimators=150,
+            learning_rate=0.05,
+            max_depth=8,
+            random_state=42
+        )
+        
+        # Initialize scalers
+        for model_name in self.ml_models.keys():
+            self.scalers[model_name] = StandardScaler()
+
+    def calculate_technical_indicators(self, prices: np.array, volumes: np.array) -> dict:
+        """Calculate comprehensive technical indicators at high speed"""
+        if len(prices) < 20:
+            return {}
+        
+        try:
+            indicators = {}
+            
+            # Price-based indicators
+            indicators['sma_5'] = talib.SMA(prices, timeperiod=5)[-1]
+            indicators['sma_10'] = talib.SMA(prices, timeperiod=10)[-1]
+            indicators['sma_20'] = talib.SMA(prices, timeperiod=20)[-1]
+            indicators['ema_5'] = talib.EMA(prices, timeperiod=5)[-1]
+            indicators['ema_10'] = talib.EMA(prices, timeperiod=10)[-1]
+            
+            # Momentum indicators
+            indicators['rsi'] = talib.RSI(prices, timeperiod=14)[-1]
+            indicators['macd'], indicators['macd_signal'], indicators['macd_hist'] = talib.MACD(prices)
+            indicators['macd'] = indicators['macd'][-1] if len(indicators['macd']) > 0 else 0
+            indicators['macd_signal'] = indicators['macd_signal'][-1] if len(indicators['macd_signal']) > 0 else 0
+            indicators['macd_hist'] = indicators['macd_hist'][-1] if len(indicators['macd_hist']) > 0 else 0
+            
+            # Volatility indicators
+            indicators['bb_upper'], indicators['bb_middle'], indicators['bb_lower'] = talib.BBANDS(prices)
+            indicators['bb_upper'] = indicators['bb_upper'][-1]
+            indicators['bb_middle'] = indicators['bb_middle'][-1]
+            indicators['bb_lower'] = indicators['bb_lower'][-1]
+            indicators['atr'] = talib.ATR(prices, prices, prices, timeperiod=14)[-1]
+            
+            # Volume indicators
+            if len(volumes) >= len(prices):
+                indicators['obv'] = talib.OBV(prices, volumes)[-1]
+                indicators['ad'] = talib.AD(prices, prices, prices, volumes)[-1]
+                indicators['volume_sma'] = talib.SMA(volumes, timeperiod=10)[-1]
+            
+            # Custom momentum calculations
+            indicators['momentum_5'] = (prices[-1] - prices[-6]) / prices[-6] if len(prices) >= 6 else 0
+            indicators['momentum_10'] = (prices[-1] - prices[-11]) / prices[-11] if len(prices) >= 11 else 0
+            
+            # Price position indicators
+            indicators['price_position_bb'] = (prices[-1] - indicators['bb_lower']) / (indicators['bb_upper'] - indicators['bb_lower'])
+            
+            return indicators
+            
+        except Exception as e:
+            print(f"Error calculating indicators: {e}")
+            return {}
+
+    def detect_chart_patterns(self, prices: np.array) -> dict:
+        """Detect classic chart patterns with mathematical precision"""
+        if len(prices) < 50:
+            return {}
+        
+        patterns = {}
+        recent_prices = prices[-50:]  # Focus on recent 50 data points
+        
+        try:
+            # Double Top/Bottom Detection
+            peaks = self.find_peaks(recent_prices, distance=5)
+            troughs = self.find_troughs(recent_prices, distance=5)
+            
+            if len(peaks) >= 2:
+                last_two_peaks = peaks[-2:]
+                peak_diff = abs(recent_prices[last_two_peaks[0]] - recent_prices[last_two_peaks[1]])
+                avg_peak = (recent_prices[last_two_peaks[0]] + recent_prices[last_two_peaks[1]]) / 2
+                
+                if peak_diff / avg_peak < 0.02:  # 2% tolerance
+                    patterns['double_top'] = {
+                        'confidence': 0.8,
+                        'signal': 'bearish',
+                        'target': recent_prices[-1] * 0.95
+                    }
+            
+            if len(troughs) >= 2:
+                last_two_troughs = troughs[-2:]
+                trough_diff = abs(recent_prices[last_two_troughs[0]] - recent_prices[last_two_troughs[1]])
+                avg_trough = (recent_prices[last_two_troughs[0]] + recent_prices[last_two_troughs[1]]) / 2
+                
+                if trough_diff / avg_trough < 0.02:
+                    patterns['double_bottom'] = {
+                        'confidence': 0.8,
+                        'signal': 'bullish',
+                        'target': recent_prices[-1] * 1.05
+                    }
+            
+            # Triangle Pattern Detection
+            triangle = self.detect_triangle(recent_prices)
+            if triangle:
+                patterns.update(triangle)
+            
+            # Head and Shoulders Detection
+            h_and_s = self.detect_head_and_shoulders(recent_prices)
+            if h_and_s:
+                patterns.update(h_and_s)
+            
+            # Flag and Pennant Detection
+            flag = self.detect_flag_pattern(recent_prices)
+            if flag:
+                patterns.update(flag)
+            
+            return patterns
+            
+        except Exception as e:
+            print(f"Error detecting patterns: {e}")
+            return {}
+
+    def find_peaks(self, prices: np.array, distance: int = 5) -> list:
+        """Find price peaks with specified distance"""
+        peaks = []
+        for i in range(distance, len(prices) - distance):
+            if all(prices[i] > prices[i-j] for j in range(1, distance+1)) and \
+               all(prices[i] > prices[i+j] for j in range(1, distance+1)):
+                peaks.append(i)
+        return peaks
+
+    def find_troughs(self, prices: np.array, distance: int = 5) -> list:
+        """Find price troughs with specified distance"""
+        troughs = []
+        for i in range(distance, len(prices) - distance):
+            if all(prices[i] < prices[i-j] for j in range(1, distance+1)) and \
+               all(prices[i] < prices[i+j] for j in range(1, distance+1)):
+                troughs.append(i)
+        return troughs
+
+    def detect_triangle(self, prices: np.array) -> dict:
+        """Detect triangle patterns (ascending, descending, symmetrical)"""
+        if len(prices) < 20:
+            return {}
+        
+        # Calculate trend lines
+        highs = []
+        lows = []
+        
+        for i in range(10, len(prices) - 10):
+            if prices[i] == max(prices[i-5:i+6]):
+                highs.append((i, prices[i]))
+            if prices[i] == min(prices[i-5:i+6]):
+                lows.append((i, prices[i]))
+        
+        if len(highs) >= 2 and len(lows) >= 2:
+            # Calculate slopes
+            high_slope = (highs[-1][1] - highs[0][1]) / (highs[-1][0] - highs[0][0])
+            low_slope = (lows[-1][1] - lows[0][1]) / (lows[-1][0] - lows[0][0])
+            
+            # Classify triangle type
+            if abs(high_slope) < 0.001 and low_slope > 0.001:
+                return {
+                    'ascending_triangle': {
+                        'confidence': 0.7,
+                        'signal': 'bullish',
+                        'breakout_target': highs[-1][1] * 1.03
+                    }
+                }
+            elif high_slope < -0.001 and abs(low_slope) < 0.001:
+                return {
+                    'descending_triangle': {
+                        'confidence': 0.7,
+                        'signal': 'bearish',
+                        'breakout_target': lows[-1][1] * 0.97
+                    }
+                }
+            elif high_slope < -0.001 and low_slope > 0.001:
+                return {
+                    'symmetrical_triangle': {
+                        'confidence': 0.6,
+                        'signal': 'neutral',
+                        'breakout_direction': 'pending'
+                    }
+                }
+        
+        return {}
+
+    def detect_head_and_shoulders(self, prices: np.array) -> dict:
+        """Detect head and shoulders pattern"""
+        peaks = self.find_peaks(prices, distance=3)
+        
+        if len(peaks) >= 3:
+            last_three = peaks[-3:]
+            left_shoulder = prices[last_three[0]]
+            head = prices[last_three[1]]
+            right_shoulder = prices[last_three[2]]
+            
+            # Check if it forms head and shoulders
+            if (head > left_shoulder and head > right_shoulder and
+                abs(left_shoulder - right_shoulder) / left_shoulder < 0.05):
+                
+                return {
+                    'head_and_shoulders': {
+                        'confidence': 0.75,
+                        'signal': 'bearish',
+                        'neckline': min(left_shoulder, right_shoulder),
+                        'target': min(left_shoulder, right_shoulder) * 0.95
+                    }
+                }
+        
+        return {}
+
+    def detect_flag_pattern(self, prices: np.array) -> dict:
+        """Detect flag and pennant patterns"""
+        if len(prices) < 30:
+            return {}
+        
+        # Look for strong initial move
+        initial_move = prices[-30:-20]
+        flag_area = prices[-20:-5]
+        
+        initial_change = (initial_move[-1] - initial_move[0]) / initial_move[0]
+        flag_volatility = np.std(flag_area) / np.mean(flag_area)
+        
+        if abs(initial_change) > 0.05 and flag_volatility < 0.02:  # 5% move, low volatility consolidation
+            signal = 'bullish' if initial_change > 0 else 'bearish'
+            return {
+                'flag_pattern': {
+                    'confidence': 0.65,
+                    'signal': signal,
+                    'continuation_target': prices[-1] * (1 + initial_change * 0.618)
+                }
+            }
+        
+        return {}
+
+    def calculate_market_microstructure(self, token_data: dict) -> dict:
+        """Analyze market microstructure for HFT opportunities"""
+        try:
+            # Order book analysis
+            bid_ask_spread = token_data.get('bid_ask_spread', 0)
+            order_book_depth = token_data.get('order_book_depth', 0)
+            
+            # Volume profile analysis
+            volume_profile = self.analyze_volume_profile(token_data)
+            
+            # Price impact estimation
+            price_impact = self.estimate_price_impact(token_data)
+            
+            # Liquidity score
+            liquidity_score = self.calculate_liquidity_score(token_data)
+            
+            return {
+                'bid_ask_spread': bid_ask_spread,
+                'order_book_depth': order_book_depth,
+                'volume_profile': volume_profile,
+                'price_impact': price_impact,
+                'liquidity_score': liquidity_score,
+                'execution_quality': 1 / (1 + bid_ask_spread + price_impact)
+            }
+        
+        except Exception as e:
+            return {'error': str(e)}
+
+    def analyze_volume_profile(self, token_data: dict) -> dict:
+        """Analyze volume distribution across price levels"""
+        try:
+            volumes = np.array(token_data.get('recent_volumes', []))
+            prices = np.array(token_data.get('recent_prices', []))
+            
+            if len(volumes) == 0 or len(prices) == 0:
+                return {}
+            
+            # Calculate volume-weighted average price (VWAP)
+            vwap = np.sum(prices * volumes) / np.sum(volumes)
+            
+            # Find high volume nodes (support/resistance levels)
+            price_levels = np.linspace(prices.min(), prices.max(), 20)
+            volume_at_levels = []
+            
+            for level in price_levels:
+                nearby_volumes = volumes[np.abs(prices - level) < (prices.max() - prices.min()) / 40]
+                volume_at_levels.append(np.sum(nearby_volumes))
+            
+            max_volume_level = price_levels[np.argmax(volume_at_levels)]
+            
+            return {
+                'vwap': vwap,
+                'high_volume_node': max_volume_level,
+                'volume_concentration': np.max(volume_at_levels) / np.sum(volume_at_levels),
+                'price_vs_vwap': (prices[-1] - vwap) / vwap if vwap > 0 else 0
+            }
+        
+        except Exception as e:
+            return {'error': str(e)}
+
+    def estimate_price_impact(self, token_data: dict) -> float:
+        """Estimate price impact for given trade size"""
+        try:
+            liquidity = token_data.get('liquidity', 1)
+            volatility = token_data.get('volatility', 0.01)
+            trade_size = token_data.get('trade_size', 1000)  # USD
+            
+            # Simple price impact model
+            impact = (trade_size / liquidity) * volatility * 0.1
+            return min(impact, 0.05)  # Cap at 5%
+        
+        except Exception:
+            return 0.01
+
+    def calculate_liquidity_score(self, token_data: dict) -> float:
+        """Calculate comprehensive liquidity score"""
+        try:
+            volume_24h = token_data.get('volume_24h', 0)
+            liquidity_usd = token_data.get('liquidity', 0)
+            bid_ask_spread = token_data.get('bid_ask_spread', 0.01)
+            
+            # Normalize components
+            volume_score = min(volume_24h / 1000000, 1.0)  # Normalize to $1M
+            liquidity_score = min(liquidity_usd / 500000, 1.0)  # Normalize to $500K
+            spread_score = max(0, 1 - bid_ask_spread / 0.05)  # Penalize wide spreads
+            
+            # Weighted average
+            overall_score = (volume_score * 0.4 + liquidity_score * 0.4 + spread_score * 0.2)
+            return overall_score
+        
+        except Exception:
+            return 0.1
+
+class HighFrequencyTradingEngine:
+    def __init__(self, pattern_scanner: AdvancedPatternScanner):
+        self.scanner = pattern_scanner
+        self.active_positions = {}
+        self.pending_orders = {}
+        self.risk_manager = RiskManager()
+        self.execution_engine = ExecutionEngine()
+        
+        # Performance tracking
+        self.total_trades = 0
+        self.profitable_trades = 0
+        self.total_profit = 0.0
+        self.execution_times = deque(maxlen=1000)
+        
+        # Learning system
+        self.pattern_performance = defaultdict(lambda: {'wins': 0, 'losses': 0, 'total_profit': 0})
+
+    async def analyze_and_trade(self, token_data: dict) -> dict:
+        """Main trading logic - analyze patterns and execute trades"""
+        start_time = time.time()
+        
+        try:
+            token_address = token_data['token_address']
+            current_price = token_data['price']
+            
+            # Extract price and volume history
+            prices = np.array([p['price'] for p in token_data.get('price_history', [])])
+            volumes = np.array([p['volume'] for p in token_data.get('volume_history', [])])
+            
+            if len(prices) < 20:
+                return {'action': 'skip', 'reason': 'insufficient_data'}
+            
+            # Calculate technical indicators
+            indicators = self.scanner.calculate_technical_indicators(prices, volumes)
+            
+            # Detect chart patterns
+            patterns = self.scanner.detect_chart_patterns(prices)
+            
+            # Analyze market microstructure
+            microstructure = self.scanner.calculate_market_microstructure(token_data)
+            
+            # Generate ML features
+            features = self.create_ml_features(indicators, patterns, microstructure, token_data)
+            
+            # Get ML predictions
+            ml_signals = await self.get_ml_predictions(features, token_address)
+            
+            # Risk assessment
+            risk_assessment = self.risk_manager.assess_trade_risk(token_data, indicators, patterns)
+            
+            # Generate trading signal
+            trading_signal = self.generate_trading_signal(
+                indicators, patterns, ml_signals, risk_assessment, microstructure
+            )
+            
+            # Execute trade if signal is strong enough
+            execution_result = None
+            if trading_signal['confidence'] > 0.7 and trading_signal['action'] != 'hold':
+                execution_result = await self.execution_engine.execute_trade(
+                    token_address, trading_signal, current_price, token_data
+                )
+                
+                # Record trade for learning
+                if execution_result:
+                    self.record_trade(token_address, trading_signal, execution_result, patterns)
+            
+            # Update performance metrics
+            execution_time = (time.time() - start_time) * 1000  # Convert to ms
+            self.execution_times.append(execution_time)
+            
+            return {
+                'action': trading_signal['action'],
+                'confidence': trading_signal['confidence'],
+                'reasoning': trading_signal['reasoning'],
+                'patterns_detected': list(patterns.keys()),
+                'risk_score': risk_assessment['score'],
+                'execution_time_ms': execution_time,
+                'execution_result': execution_result,
+                'ml_signals': ml_signals
+            }
+            
+        except Exception as e:
+            print(f"Error in analyze_and_trade: {e}")
+            return {'action': 'error', 'error': str(e)}
+
+    def create_ml_features(self, indicators: dict, patterns: dict, microstructure: dict, token_data: dict) -> np.array:
+        """Create feature vector for ML models"""
+        try:
+            features = []
+            
+            # Technical indicator features
+            feature_keys = [
+                'sma_5', 'sma_10', 'sma_20', 'ema_5', 'ema_10',
+                'rsi', 'macd', 'macd_signal', 'macd_hist',
+                'bb_upper', 'bb_middle', 'bb_lower', 'atr',
+                'momentum_5', 'momentum_10', 'price_position_bb'
+            ]
+            
+            for key in feature_keys:
+                features.append(indicators.get(key, 0))
+            
+            # Pattern features
+            pattern_confidence = 0
+            for pattern_name, pattern_data in patterns.items():
+                pattern_confidence += pattern_data.get('confidence', 0)
+            features.append(pattern_confidence)
+            
+            # Microstructure features
+            features.extend([
+                microstructure.get('bid_ask_spread', 0),
+                microstructure.get('liquidity_score', 0),
+                microstructure.get('price_impact', 0),
+                microstructure.get('execution_quality', 0)
+            ])
+            
+            # Token-specific features
+            features.extend([
+                token_data.get('volume_24h', 0) / 1000000,  # Normalize to millions
+                token_data.get('market_cap', 0) / 1000000,  # Normalize to millions
+                token_data.get('price_change_24h', 0) / 100,  # Normalize percentage
+                len(token_data.get('price_history', [])) / 100  # Data quality indicator
+            ])
+            
+            return np.array(features).reshape(1, -1)
+            
+        except Exception as e:
+            print(f"Error creating ML features: {e}")
+            return np.array([0] * 24).reshape(1, -1)
+
+    async def get_ml_predictions(self, features: np.array, token_address: str) -> dict:
+        """Get predictions from ML models"""
+        try:
+            predictions = {}
+            
+            for model_name, model in self.scanner.ml_models.items():
+                if model_name in self.scanner.scalers:
+                    # Scale features
+                    scaled_features = self.scanner.scalers[model_name].fit_transform(features)
+                    
+                    # Make prediction
+                    if hasattr(model, 'predict_proba'):
+                        prob = model.predict_proba(scaled_features)[0]
+                        predictions[model_name] = {
+                            'prediction': model.predict(scaled_features)[0],
+                            'confidence': max(prob)
+                        }
+                    else:
+                        predictions[model_name] = {
+                            'prediction': model.predict(scaled_features)[0],
+                            'confidence': 0.5
+                        }
+            
+            return predictions
+            
+        except Exception as e:
+            print(f"Error getting ML predictions: {e}")
+            return {}
+
+    def generate_trading_signal(self, indicators: dict, patterns: dict, ml_signals: dict, 
+                              risk_assessment: dict, microstructure: dict) -> dict:
+        """Generate comprehensive trading signal"""
+        try:
+            signal_strength = 0
+            reasoning = []
+            action = 'hold'
+            
+            # Technical analysis signals
+            rsi = indicators.get('rsi', 50)
+            macd_hist = indicators.get('macd_hist', 0)
+            price_position = indicators.get('price_position_bb', 0.5)
+            momentum_5 = indicators.get('momentum_5', 0)
+            
+            # RSI signals
+            if rsi < 30:
+                signal_strength += 0.3
+                reasoning.append('RSI oversold')
+            elif rsi > 70:
+                signal_strength -= 0.3
+                reasoning.append('RSI overbought')
+            
+            # MACD signals
+            if macd_hist > 0:
+                signal_strength += 0.2
+                reasoning.append('MACD bullish')
+            else:
+                signal_strength -= 0.2
+                reasoning.append('MACD bearish')
+            
+            # Bollinger Band position
+            if price_position < 0.2:
+                signal_strength += 0.25
+                reasoning.append('Price near BB lower band')
+            elif price_position > 0.8:
+                signal_strength -= 0.25
+                reasoning.append('Price near BB upper band')
+            
+            # Momentum signals
+            if momentum_5 > 0.02:
+                signal_strength += 0.3
+                reasoning.append('Strong upward momentum')
+            elif momentum_5 < -0.02:
+                signal_strength -= 0.3
+                reasoning.append('Strong downward momentum')
+            
+            # Pattern signals
+            for pattern_name, pattern_data in patterns.items():
+                pattern_signal = pattern_data.get('signal', 'neutral')
+                pattern_confidence = pattern_data.get('confidence', 0)
+                
+                if pattern_signal == 'bullish':
+                    signal_strength += pattern_confidence * 0.4
+                    reasoning.append(f'{pattern_name} bullish pattern')
+                elif pattern_signal == 'bearish':
+                    signal_strength -= pattern_confidence * 0.4
+                    reasoning.append(f'{pattern_name} bearish pattern')
+            
+            # ML model signals
+            for model_name, model_data in ml_signals.items():
+                prediction = model_data.get('prediction', 0)
+                confidence = model_data.get('confidence', 0)
+                
+                if prediction == 1:  # Bullish prediction
+                    signal_strength += confidence * 0.3
+                    reasoning.append(f'{model_name} predicts bullish')
+                elif prediction == 0:  # Bearish prediction
+                    signal_strength -= confidence * 0.3
+                    reasoning.append(f'{model_name} predicts bearish')
+            
+            # Risk adjustment
+            risk_score = risk_assessment.get('score', 0.5)
+            if risk_score > 0.7:
+                signal_strength *= 0.5  # Reduce signal strength for high risk
+                reasoning.append('High risk - signal reduced')
+            
+            # Liquidity adjustment
+            liquidity_score = microstructure.get('liquidity_score', 0.5)
+            if liquidity_score < 0.3:
+                signal_strength *= 0.7  # Reduce for low liquidity
+                reasoning.append('Low liquidity - signal reduced')
+            
+            # Determine action
+            if signal_strength > 0.4:
+                action = 'buy'
+            elif signal_strength < -0.4:
+                action = 'sell'
+            else:
+                action = 'hold'
+            
+            confidence = min(abs(signal_strength), 1.0)
+            
+            return {
+                'action': action,
+                'confidence': confidence,
+                'signal_strength': signal_strength,
+                'reasoning': reasoning,
+                'risk_adjusted': True
+            }
+            
+        except Exception as e:
+            print(f"Error generating trading signal: {e}")
+            return {'action': 'hold', 'confidence': 0, 'reasoning': ['Error in signal generation']}
+
+    def record_trade(self, token_address: str, signal: dict, execution: dict, patterns: dict):
+        """Record trade for learning purposes"""
+        try:
+            trade_record = {
+                'token_address': token_address,
+                'signal': signal,
+                'execution': execution,
+                'patterns': patterns,
+                'timestamp': time.time()
+            }
+            
+            # Store in database
+            self.scanner.trade_conn.execute('''
+                INSERT INTO trades 
+                (token_address, entry_price, pattern_type, confidence, timestamp, execution_time)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                token_address,
+                execution.get('entry_price', 0),
+                str(list(patterns.keys())),
+                signal.get('confidence', 0),
+                time.time(),
+                execution.get('execution_time', 0)
+            ))
+            
+            self.scanner.trade_conn.commit()
+            
+        except Exception as e:
+            print(f"Error recording trade: {e}")
+
+class RiskManager:
+    def __init__(self):
+        self.max_position_size = 0.1  # 10% of portfolio per position
+        self.max_daily_loss = 0.05    # 5% max daily loss
+        self.max_drawdown = 0.15      # 15% max drawdown
+        self.current_exposure = 0.0
+        self.daily_pnl = 0.0
+
+    def assess_trade_risk(self, token_data: dict, indicators: dict, patterns: dict) -> dict:
+        """Comprehensive risk assessment"""
+        try:
+            risk_factors = {}
+            total_risk = 0.0
+            
+            # Volatility risk
+            atr = indicators.get('atr', 0)
+            current_price = token_data.get('price', 1)
+            volatility_risk = (atr / current_price) if current_price > 0 else 0.5
+            risk_factors['volatility'] = volatility_risk
+            total_risk += volatility_risk * 0.3
+            
+            # Liquidity risk
+            liquidity = token_data.get('liquidity', 0)
+            volume_24h = token_data.get('volume_24h', 0)
+            liquidity_risk = 1.0 if liquidity < 100000 else max(0.1, 1 - (liquidity / 1000000))
+            risk_factors['liquidity'] = liquidity_risk
+            total_risk += liquidity_risk * 0.25
+            
+            # Market cap risk
+            market_cap = token_data.get('market_cap', 0)
+            market_cap_risk = 1.0 if market_cap < 1000000 else max(0.1, 1 - (market_cap / 100000000))
+            risk_factors['market_cap'] = market_cap_risk
+            total_risk += market_cap_risk * 0.2
+            
+            # Technical risk
+            rsi = indicators.get('rsi', 50)
+            tech_risk = 0.1
+            if rsi > 80 or rsi < 20:
+                tech_risk = 0.8
+            elif rsi > 70 or rsi < 30:
+                tech_risk = 0.5
+            risk_factors['technical'] = tech_risk
+            total_risk += tech_risk * 0.15
+            
+            # Pattern reliability risk
+            pattern_risk = 0.3  # Base risk
+            for pattern_name, pattern_data in patterns.items():
+                confidence = pattern_data.get('confidence', 0)
+                if confidence > 0.8:
+                    pattern_risk -= 0.1
+                elif confidence < 0.5:
+                    pattern_risk += 0.2
+            risk_factors['patterns'] = pattern_risk
+            total_risk += pattern_risk * 0.1
+            
+            # Normalize total risk
+            total_risk = min(total_risk, 1.0)
+            
+            return {
+                'score': total_risk,
+                'factors': risk_factors,
+                'recommendation': 'high_risk' if total_risk > 0.7 else 'medium_risk' if total_risk > 0.4 else 'low_risk'
+            }
+            
+        except Exception as e:
+            return {'score': 0.8, 'error': str(e), 'recommendation': 'high_risk'}
+
+    def calculate_position_size(self, account_balance: float, risk_per_trade: float, 
+                              stop_loss_distance: float) -> float:
+        """Calculate optimal position size based on risk management"""
+        try:
+            # Risk-based position sizing
+            risk_amount = account_balance * risk_per_trade
+            position_size = risk_amount / stop_loss_distance if stop_loss_distance > 0 else 0
+            
+            # Apply maximum position size limit
+            max_position_value = account_balance * self.max_position_size
+            if position_size > max_position_value:
+                position_size = max_position_value
+            
+            return position_size
+            
+        except Exception:
+            return account_balance * 0.01  # Conservative fallback
+
+class ExecutionEngine:
+    def __init__(self):
+        self.slippage_tolerance = 0.005  # 0.5% slippage tolerance
+        self.max_execution_time = 2.0    # 2 seconds max execution time
+        self.execution_history = deque(maxlen=1000)
+
+    async def execute_trade(self, token_address: str, signal: dict, 
+                          current_price: float, token_data: dict) -> dict:
+        """Execute trade with optimal routing and slippage protection"""
+        start_time = time.time()
+        
+        try:
+            action = signal['action']
+            confidence = signal['confidence']
+            
+            # Calculate position size (placeholder - integrate with your portfolio manager)
+            position_size = self.calculate_position_size(token_data, confidence)
+            
+            # Determine optimal execution strategy
+            execution_strategy = self.determine_execution_strategy(token_data, position_size)
+            
+            # Execute based on strategy
+            if execution_strategy == 'market_order':
+                result = await self.execute_market_order(token_address, action, position_size, current_price)
+            elif execution_strategy == 'limit_order':
+                result = await self.execute_limit_order(token_address, action, position_size, current_price, token_data)
+            else:
+                result = await self.execute_twap_order(token_address, action, position_size, current_price, token_data)
+            
+            execution_time = time.time() - start_time
+            
+            # Record execution metrics
+            execution_record = {
+                'token_address': token_address,
+                'action': action,
+                'execution_time': execution_time,
+                'strategy': execution_strategy,
+                'success': result.get('success', False),
+                'slippage': result.get('slippage', 0),
+                'timestamp': time.time()
+            }
+            
+            self.execution_history.append(execution_record)
+            
+            return {
+                'success': result.get('success', False),
+                'execution_price': result.get('execution_price', current_price),
+                'quantity': result.get('quantity', 0),
+                'slippage': result.get('slippage', 0),
+                'execution_time': execution_time,
+                'strategy': execution_strategy,
+                'transaction_id': result.get('transaction_id', ''),
+                'gas_used': result.get('gas_used', 0)
+            }
+            
+        except Exception as e:
+            return {
+                'success': False,
+                'error': str(e),
+                'execution_time': time.time() - start_time
+            }
+
+    def calculate_position_size(self, token_data: dict, confidence: float) -> float:
+        """Calculate position size based on confidence and risk"""
+        base_position = 1000  # Base position in USD
+        confidence_multiplier = confidence * 2  # Scale with confidence
+        liquidity_factor = min(token_data.get('liquidity', 0) / 100000, 1.0)  # Liquidity adjustment
+        
+        return base_position * confidence_multiplier * liquidity_factor
+
+    def determine_execution_strategy(self, token_data: dict, position_size: float) -> str:
+        """Determine optimal execution strategy"""
+        liquidity = token_data.get('liquidity', 0)
+        volume_24h = token_data.get('volume_24h', 0)
+        
+        # Market impact estimation
+        market_impact = position_size / liquidity if liquidity > 0 else 1.0
+        
+        if market_impact < 0.01:  # Low impact
+            return 'market_order'
+        elif market_impact < 0.05:  # Medium impact
+            return 'limit_order'
+        else:  # High impact
+            return 'twap_order'
+
+    async def execute_market_order(self, token_address: str, action: str, 
+                                 position_size: float, current_price: float) -> dict:
+        """Execute immediate market order"""
+        try:
+            # Simulate market order execution
+            # In real implementation, this would connect to DEX/exchange APIs
+            
+            slippage = np.random.normal(0.002, 0.001)  # Simulate realistic slippage
+            execution_price = current_price * (1 + slippage if action == 'buy' else 1 - slippage)
+            quantity = position_size / execution_price
+            
+            # Simulate gas costs
+            gas_used = np.random.uniform(150000, 300000)
+            
+            return {
+                'success': True,
+                'execution_price': execution_price,
+                'quantity': quantity,
+                'slippage': abs(slippage),
+                'transaction_id': f'tx_{int(time.time())}_{token_address[:8]}',
+                'gas_used': gas_used
+            }
+            
+        except Exception as e:
+            return {'success': False, 'error': str(e)}
+
+    async def execute_limit_order(self, token_address: str, action: str, 
+                                position_size: float, current_price: float, token_data: dict) -> dict:
+        """Execute limit order with price improvement"""
+        try:
+            # Calculate optimal limit price
+            bid_ask_spread = token_data.get('bid_ask_spread', 0.01)
+            
+            if action == 'buy':
+                limit_price = current_price * (1 - bid_ask_spread / 2)
+            else:
+                limit_price = current_price * (1 + bid_ask_spread / 2)
+            
+            # Simulate limit order execution
+            execution_probability = 0.8  # 80% fill rate for limit orders
+            
+            if np.random.random() < execution_probability:
+                quantity = position_size / limit_price
+                return {
+                    'success': True,
+                    'execution_price': limit_price,
+                    'quantity': quantity,
+                    'slippage': abs(limit_price - current_price) / current_price,
+                    'transaction_id': f'limit_{int(time.time())}_{token_address[:8]}',
+                    'gas_used': np.random.uniform(100000, 200000)
+                }
+            else:
+                return {'success': False, 'error': 'Limit order not filled'}
+            
+        except Exception as e:
+            return {'success': False, 'error': str(e)}
+
+    async def execute_twap_order(self, token_address: str, action: str, 
+                               position_size: float, current_price: float, token_data: dict) -> dict:
+        """Execute TWAP (Time-Weighted Average Price) order"""
+        try:
+            # Split order into smaller chunks over time
+            num_chunks = 5
+            chunk_size = position_size / num_chunks
+            
+            total_quantity = 0
+            weighted_price = 0
+            total_slippage = 0
+            
+            for i in range(num_chunks):
+                # Simulate price movement between chunks
+                price_drift = np.random.normal(0, 0.001)
+                chunk_price = current_price * (1 + price_drift * i)
+                
+                # Execute chunk
+                chunk_slippage = np.random.normal(0.001, 0.0005)
+                execution_price = chunk_price * (1 + chunk_slippage if action == 'buy' else 1 - chunk_slippage)
+                
+                chunk_quantity = chunk_size / execution_price
+                total_quantity += chunk_quantity
+                weighted_price += execution_price * chunk_quantity
+                total_slippage += abs(chunk_slippage)
+                
+                # Small delay between chunks
+                await asyncio.sleep(0.1)
+            
+            avg_execution_price = weighted_price / total_quantity if total_quantity > 0 else current_price
+            avg_slippage = total_slippage / num_chunks
+            
+            return {
+                'success': True,
+                'execution_price': avg_execution_price,
+                'quantity': total_quantity,
+                'slippage': avg_slippage,
+                'transaction_id': f'twap_{int(time.time())}_{token_address[:8]}',
+                'gas_used': np.random.uniform(500000, 800000),  # Higher gas for multiple transactions
+                'chunks_executed': num_chunks
+            }
+            
+        except Exception as e:
+            return {'success': False, 'error': str(e)}
+
+# Main HFT System Integration
+class TXSniperHFTSystem:
+    def __init__(self):
+        self.pattern_scanner = AdvancedPatternScanner()
+        self.trading_engine = HighFrequencyTradingEngine(self.pattern_scanner)
+        self.active_tokens = set()
+        self.system_metrics = {
+            'total_scans': 0,
+            'total_trades': 0,
+            'success_rate': 0.0,
+            'total_profit': 0.0,
+            'avg_execution_time': 0.0
+        }
+
+    async def start_hft_system(self, token_list: list):
+        """Start the HFT system with continuous scanning and trading"""
+        print("🚀 Starting TX Sniper HFT System...")
+        
+        # Add tokens to active monitoring
+        for token in token_list:
+            self.active_tokens.add(token)
+        
+        # Start parallel scanning and trading tasks
+        tasks = [
+            self.continuous_scanner(),
+            self.trade_executor(),
+            self.performance_monitor(),
+            self.model_trainer()
+        ]
+        
+        await asyncio.gather(*tasks)
+
+    async def continuous_scanner(self):
+        """Continuously scan for trading opportunities"""
+        while True:
+            try:
+                scan_start = time.time()
+                
+                # Scan all active tokens
+                for token_address in self.active_tokens:
+                    # Fetch latest token data (integrate with your data sources)
+                    token_data = await self.fetch_token_data(token_address)
+                    
+                    if token_data:
+                        # Analyze and potentially trade
+                        analysis_result = await self.trading_engine.analyze_and_trade(token_data)
+                        
+                        # Update system metrics
+                        self.system_metrics['total_scans'] += 1
+                        
+                        if analysis_result.get('execution_result'):
+                            self.system_metrics['total_trades'] += 1
+                
+                # Control scanning frequency
+                scan_duration = time.time() - scan_start
+                sleep_time = max(0.1 - scan_duration, 0.01)  # Maintain ~100ms cycle
+                await asyncio.sleep(sleep_time)
+                
+            except Exception as e:
+                print(f"Error in continuous scanner: {e}")
+                await asyncio.sleep(1.0)
+
+    async def fetch_token_data(self, token_address: str) -> dict:
+        """Fetch comprehensive token data for analysis"""
+        try:
+            # This would integrate with your existing data sources
+            # For now, returning a placeholder structure
+            
+            # In your implementation, this would fetch from:
+            # - DexScreener API
+            # - Your price engine
+            # - Blockchain data
+            # - Order book data
+            
+            return {
+                'token_address': token_address,
+                'price': np.random.uniform(0.0001, 1.0),  # Placeholder
+                'volume_24h': np.random.uniform(10000, 1000000),
+                'liquidity': np.random.uniform(50000, 5000000),
+                'market_cap': np.random.uniform(100000, 10000000),
+                'price_change_24h': np.random.uniform(-20, 20),
+                'bid_ask_spread': np.random.uniform(0.001, 0.05),
+                'price_history': [
+                    {'price': np.random.uniform(0.0001, 1.0), 'timestamp': time.time() - i * 60}
+                    for i in range(100)
+                ],
+                'volume_history': [
+                    {'volume': np.random.uniform(1000, 10000), 'timestamp': time.time() - i * 60}
+                    for i in range(100)
+                ]
+            }
+            
+        except Exception as e:
+            print(f"Error fetching token data: {e}")
+            return None
+
+    async def trade_executor(self):
+        """Handle trade execution queue and management"""
+        while True:
+            try:
+                # Process pending trades, manage positions, etc.
+                # This would integrate with your existing trading infrastructure
+                
+                await asyncio.sleep(0.05)  # 50ms execution cycle
+                
+            except Exception as e:
+                print(f"Error in trade executor: {e}")
+                await asyncio.sleep(1.0)
+
+    async def performance_monitor(self):
+        """Monitor system performance and update metrics"""
+        while True:
+            try:
+                # Update performance metrics
+                execution_times = list(self.trading_engine.execution_times)
+                if execution_times:
+                    self.system_metrics['avg_execution_time'] = np.mean(execution_times)
+                
+                # Calculate success rate
+                if self.system_metrics['total_trades'] > 0:
+                    self.system_metrics['success_rate'] = (
+                        self.trading_engine.profitable_trades / self.system_metrics['total_trades']
+                    ) * 100
+                
+                # Print metrics every 30 seconds
+                print(f"""
+                🎯 TX Sniper HFT Performance:
+                ├─ Scans/min: {self.system_metrics['total_scans'] / 30:.1f}
+                ├─ Trades executed: {self.system_metrics['total_trades']}
+                ├─ Success rate: {self.system_metrics['success_rate']:.1f}%
+                ├─ Avg execution: {self.system_metrics['avg_execution_time']:.1f}ms
+                └─ Total profit: ${self.system_metrics['total_profit']:.2f}
+                """)
+                
+                await asyncio.sleep(30)
+                
+            except Exception as e:
+                print(f"Error in performance monitor: {e}")
+                await asyncio.sleep(30)
+
+    async def model_trainer(self):
+        """Continuously train ML models on new data"""
+        while True:
+            try:
+                # Train models every hour with new trade data
+                await self.train_models_from_trades()
+                await asyncio.sleep(3600)  # 1 hour
+                
+            except Exception as e:
+                print(f"Error in model trainer: {e}")
+                await asyncio.sleep(3600)
+
+    async def train_models_from_trades(self):
+        """Train ML models using historical trade data"""
+        try:
+            # Fetch recent trades from database
+            cursor = self.pattern_scanner.trade_conn.execute('''
+                SELECT * FROM trades WHERE timestamp > ? ORDER BY timestamp DESC LIMIT 1000
+            ''', (time.time() - 86400,))  # Last 24 hours
+            
+            trades = cursor.fetchall()
+            
+            if len(trades) < 50:  # Need minimum data for training
+                return
+            
+            # Prepare training data
+            features = []
+            labels = []
+            
+            for trade in trades:
+                # Extract features and outcomes
+                # This would use the same feature extraction as in create_ml_features
+                # For now, using placeholder
+                
+                trade_features = np.random.rand(24)  # Placeholder
+                trade_outcome = 1 if trade[4] > 0 else 0  # Profit/loss
+                
+                features.append(trade_features)
+                labels.append(trade_outcome)
+            
+            features = np.array(features)
+            labels = np.array(labels)
+            
+            # Train models
+            for model_name, model in self.pattern_scanner.ml_models.items():
+                try:
+                    X_train, X_test, y_train, y_test = train_test_split(
+                        features, labels, test_size=0.2, random_state=42
+                    )
+                    
+                    # Scale features
+                    scaler = self.pattern_scanner.scalers[model_name]
+                    X_train_scaled = scaler.fit_transform(X_train)
+                    X_test_scaled = scaler.transform(X_test)
+                    
+                    # Train model
+                    model.fit(X_train_scaled, y_train)
+                    
+                    # Evaluate
+                    train_score = model.score(X_train_scaled, y_train)
+                    test_score = model.score(X_test_scaled, y_test)
+                    
+                    print(f"🧠 {model_name} - Train: {train_score:.3f}, Test: {test_score:.3f}")
+                    
+                except Exception as e:
+                    print(f"Error training {model_name}: {e}")
+            
+        except Exception as e:
+            print(f"Error in model training: {e}")
+
+# Usage Example
+async def main():
+    # Initialize the HFT system
+    hft_system = TXSniperHFTSystem()
+    
+    # Token addresses from your interface
+    tokens_to_trade = [
+        "0x18bf92fc6866dc1e5edab3e2ba1adf63e9dab8c7",  # KeyFi
+        "0xa7b9513abb3b5dcfcb61b4b22b9c8b9a2c8b2e11",  # BT.Finance
+        "0x915d1451c1c9b9b2a2e2e2e2e2e2e2e2e2e2e2e2",  # PrivacY Coin
+        # Add more tokens from your scanner
+    ]
+    
+    print("🎯 Initializing TX Sniper HFT System...")
+    print(f"📊 Monitoring {len(tokens_to_trade)} tokens")
+    print("⚡ Ultra-fast pattern recognition ACTIVE")
+    print("🧠 AI/ML models ONLINE")
+    print("💰 Auto-trading ENABLED")
+    
+    # Start the system
+    await hft_system.start_hft_system(tokens_to_trade)
+
+if __name__ == "__main__":
+    # Run the HFT system
+    asyncio.run(main())

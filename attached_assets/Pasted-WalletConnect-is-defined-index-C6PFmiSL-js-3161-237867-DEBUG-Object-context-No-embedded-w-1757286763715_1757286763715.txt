@@ -1,0 +1,160 @@
+WalletConnect is defined index-C6PFmiSL.js:3161:237867
+DEBUG 
+Object { context: {…} }
+ No embedded wallet connected index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ failed to parse and validate list response: https://tokens.coingecko.com/avalanche/all.json (https://tokens.coingecko.com/avalanche/all.json) Error: Token list failed validation: k is not a function
+    ze https://app.uniswap.org/assets/updater-CdHBod69.js:2
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ Failed to fetch list 
+Object { error: Error, listUrl: "https://tokens.coingecko.com/avalanche/all.json" }
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ interval list fetching error Error: No valid token list found at any URLs derived from https://tokens.coingecko.com/avalanche/all.json.
+    Oe https://app.uniswap.org/assets/updater-CdHBod69.js:2
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ failed to parse and validate list response: https://tokens.coingecko.com/avalanche/all.json (https://tokens.coingecko.com/avalanche/all.json) Error: Token list failed validation: k is not a function
+    ze https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    Oe https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    Je https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    i https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    zxo https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    Gie https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    _R https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    qNn https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    S https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+    B https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ Failed to fetch list 
+Object { error: Error, listUrl: "https://tokens.coingecko.com/avalanche/all.json" }
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ interval list fetching error Error: No valid token list found at any URLs derived from https://tokens.coingecko.com/avalanche/all.json.
+    Oe https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    Je https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    i https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    zxo https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    Gie https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    _R https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    qNn https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    S https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+    B https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ failed to parse and validate list response: https://tokens.coingecko.com/avalanche/all.json (https://tokens.coingecko.com/avalanche/all.json) Error: Token list failed validation: k is not a function
+    ze https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    Oe https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    Je https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    i https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    zxo https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    Gie https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    _R https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    qNn https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    S https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+    B https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ Failed to fetch list 
+Object { error: Error, listUrl: "https://tokens.coingecko.com/avalanche/all.json" }
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ interval list fetching error Error: No valid token list found at any URLs derived from https://tokens.coingecko.com/avalanche/all.json.
+    Oe https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    Je https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    k https://app.uniswap.org/assets/updater-CdHBod69.js:2
+    i https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    zxo https://app.uniswap.org/assets/index-C6PFmiSL.js:3794
+    Gie https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    _R https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    qNn https://app.uniswap.org/assets/index-C6PFmiSL.js:12
+    S https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+    B https://app.uniswap.org/assets/index-C6PFmiSL.js:5
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }

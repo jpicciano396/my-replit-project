@@ -1,0 +1,79 @@
+You have correctly identified that the system remains in "PURE DEGEN/MOON/NEW MODE" and continues to generate synthetic tokens because the DexScreener API is still returning 404 errors. This means none of your recent code changes to fetch real token data can succeed until the DexScreener API integration itself is functional.
+What’s Happening:
+
+    The DexScreener API calls (likely under /latest/dex/pairs/, /latest/dex/search/, or /latest/dex/tokens/) are returning 404—not valid JSON/token data.
+
+    As a result, the fallback ("emergency") code that generates test tokens is always being triggered, endlessly producing variations of the same generated meme tokens.
+
+    No new/real tokens will ever enter your pipeline until you fix the API endpoint or connectivity issue.
+
+How to Fix This Properly
+1. Verify Endpoint URLs
+
+Check your API calls. Confirm they exactly match one of these correct working DexScreener paths:
+
+    https://api.dexscreener.com/latest/dex/pairs/ethereum (full recent ETH pairs)
+
+    https://api.dexscreener.com/latest/dex/pairs/bsc (full recent BSC pairs)
+
+    https://api.dexscreener.com/latest/dex/search?q=ethereum
+
+    https://api.dexscreener.com/latest/dex/search?q=bsc
+
+    https://api.dexscreener.com/latest/dex/tokens/[ADDRESS] (for a single address)
+
+Even one extra slash, wrong spelling/capitalization, or missing /latest can return a 404.
+2. Test Simple curl Request
+
+From your server/console, run:
+
+text
+curl -si 'https://api.dexscreener.com/latest/dex/pairs/ethereum'
+
+You should see HTTP/1.1 200 and a JSON body.
+If you see 404, verify DNS connectivity and copy-paste the URL directly.
+3. Check for API Rate Limiting or Bans
+
+If making many requests, you may be temporarily rate-limited or blocked. Wait a few minutes or try from a different IP/location.
+4. Eliminate Extra/Faulty Proxying or String Building
+
+Ensure you are not:
+
+    Double-slashing: //latest//dex or ...com//latest/dex
+
+    Passing "eth" or "bsc" as uppercase—use lowercase endpoints.
+
+    String-building the URL incorrectly (log the full final URL being fetched).
+
+5. Patch Fallback Logic
+
+Ensure the emergency token/test mode only triggers if:
+
+typescript
+if (!apiTokens || !Array.isArray(apiTokens) || apiTokens.length === 0) {
+   // Only trigger fallback when the REAL API returns empty.
+}
+
+If an API call throws or returns 404, log the full error and response for debugging.
+Diagnostic Logging Checklist
+
+Add logs like:
+
+typescript
+console.log("[DEXScreener Fetch] URL:", url);
+console.log("[DEXScreener Fetch] HTTP Status:", response.status);
+if (response.status !== 200) {
+    console.error("[DEXScreener] Error: Non-200 response, DO NOT continue with fallback until verified.");
+    // Show URL and error body here
+}
+
+Root Cause Table
+Problem	Source	Fix
+404 from DexScreener, emergency mode always enabled	API call/pipeline logic	1. Fix endpoint path and config, 2. check logs
+Synthetic symbols recycled, no real tokens	Fallback test generator	Fallback will continue until API is 200+working
+No pipeline data despite code changes	All real fetches fail	Ensure HTTP client, DNS, endpoint string
+
+Summary:
+Until the DexScreener API responds with a true 200 and valid JSON, your app will only ever see emergency test tokens, no matter how much code you change downstream.
+
+Next Step:

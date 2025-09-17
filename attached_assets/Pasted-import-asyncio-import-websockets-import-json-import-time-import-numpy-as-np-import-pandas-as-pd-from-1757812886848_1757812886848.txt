@@ -1,0 +1,933 @@
+import asyncio
+import websockets
+import json
+import time
+import numpy as np
+import pandas as pd
+from collections import defaultdict, deque
+from datetime import datetime, timedelta
+from web3 import Web3
+from web3.middleware import geth_poa_middleware
+import requests
+from typing import Dict, List, Tuple, Optional
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import warnings
+warnings.filterwarnings('ignore')
+
+class MemecoinFlowTracker:
+    def __init__(self):
+        # Web3 connections for different networks
+        self.web3_eth = Web3(Web3.HTTPProvider('https://mainnet.infura.io/v3/YOUR_KEY'))
+        self.web3_bsc = Web3(Web3.HTTPProvider('https://bsc-dataseed.binance.org/'))
+        self.web3_bsc.middleware_onion.inject(geth_poa_middleware, layer=0)
+        
+        # Flow tracking data structures
+        self.whale_wallets = {}
+        self.pool_states = defaultdict(dict)
+        self.mempool_flows = defaultdict(lambda: deque(maxlen=1000))
+        self.price_predictions = {}
+        self.flow_indicators = defaultdict(dict)
+        
+        # Whale detection thresholds
+        self.whale_thresholds = {
+            'min_balance_usd': 100000,  # $100K minimum for whale status
+            'min_trade_usd': 10000,     # $10K minimum trade to track
+            'influence_score_min': 0.7   # Minimum influence score
+        }
+        
+        # Pool analysis parameters
+        self.pool_analysis_params = {
+            'liquidity_change_threshold': 0.05,  # 5% liquidity change alert
+            'volume_spike_threshold': 3.0,       # 3x volume spike
+            'price_impact_threshold': 0.02       # 2% price impact threshold
+        }
+        
+        # Mempool monitoring settings
+        self.mempool_config = {
+            'gas_price_percentiles': [25, 50, 75, 90],
+            'priority_gas_threshold': 50,  # Gwei
+            'large_tx_threshold': 50000,   # $50K transaction
+            'wash_trade_detection': True
+        }
+        
+        # Initialize databases
+        self.init_databases()
+        
+        # Load known whale wallets
+        self.load_whale_database()
+        
+        print("🐋 Memecoin Flow Tracker initialized")
+
+    def init_databases(self):
+        """Initialize SQLite databases for flow tracking"""
+        # Whale tracking database
+        self.whale_conn = sqlite3.connect('whale_tracking.db', check_same_thread=False)
+        self.whale_conn.execute('''
+            CREATE TABLE IF NOT EXISTS whale_wallets (
+                address TEXT PRIMARY KEY,
+                balance_usd REAL,
+                influence_score REAL,
+                total_volume REAL,
+                success_rate REAL,
+                last_active REAL,
+                wallet_type TEXT,
+                network TEXT
+            )
+        ''')
+        
+        # Pool analysis database
+        self.pool_conn = sqlite3.connect('pool_analysis.db', check_same_thread=False)
+        self.pool_conn.execute('''
+            CREATE TABLE IF NOT EXISTS pool_states (
+                pool_address TEXT,
+                token_address TEXT,
+                timestamp REAL,
+                liquidity_usd REAL,
+                volume_24h REAL,
+                price REAL,
+                fee_tier REAL,
+                PRIMARY KEY (pool_address, timestamp)
+            )
+        ''')
+        
+        # Mempool tracking database
+        self.mempool_conn = sqlite3.connect('mempool_tracking.db', check_same_thread=False)
+        self.mempool_conn.execute('''
+            CREATE TABLE IF NOT EXISTS mempool_transactions (
+                tx_hash TEXT PRIMARY KEY,
+                token_address TEXT,
+                from_address TEXT,
+                to_address TEXT,
+                value_usd REAL,
+                gas_price REAL,
+                timestamp REAL,
+                tx_type TEXT,
+                prediction_impact REAL
+            )
+        ''')
+        
+        # Commit all databases
+        self.whale_conn.commit()
+        self.pool_conn.commit()
+        self.mempool_conn.commit()
+
+    def load_whale_database(self):
+        """Load known whale wallets and their characteristics"""
+        # Known MEV bots and whale addresses
+        known_whales = {
+            # Ethereum mainnet whales
+            "0x40ec5B33f54e0E8A33A975908C5BA1c14e5BbbDf": {
+                "type": "polygon_bridge", "influence": 0.9, "network": "ethereum"
+            },
+            "0xF977814e90dA44bFA03b6295A0616a897441aceC": {
+                "type": "binance_hot", "influence": 0.95, "network": "ethereum"
+            },
+            "0x8315177aB297bA92A06054cE80a67Ed4DBd7ed3a": {
+                "type": "bitfinex_cold", "influence": 0.9, "network": "ethereum"
+            },
+            # BSC whales
+            "0x8894e0a0c962cb723c1976a4421c95949be2d4e3": {
+                "type": "binance_hot", "influence": 0.95, "network": "bsc"
+            },
+            "0x0ed943ce24baebf257488771759f9bf482c39706": {
+                "type": "pancake_router", "influence": 0.8, "network": "bsc"
+            }
+        }
+        
+        for address, info in known_whales.items():
+            self.whale_wallets[address.lower()] = {
+                'address': address.lower(),
+                'type': info['type'],
+                'influence_score': info['influence'],
+                'network': info['network'],
+                'last_updated': time.time(),
+                'tracked_since': time.time()
+            }
+
+    async def start_flow_monitoring(self, token_addresses: List[str]):
+        """Start comprehensive flow monitoring for memecoin list"""
+        print(f"🚀 Starting memecoin flow monitoring for {len(token_addresses)} tokens")
+        
+        # Create monitoring tasks
+        tasks = [
+            self.whale_movement_monitor(token_addresses),
+            self.pool_analysis_monitor(token_addresses),
+            self.mempool_surveillance(token_addresses),
+            self.flow_indicator_calculator(token_addresses),
+            self.price_prediction_engine(token_addresses),
+            self.whale_discovery_system(),
+            self.flow_alert_system()
+        ]
+        
+        # Start all monitoring tasks
+        await asyncio.gather(*tasks)
+
+    async def whale_movement_monitor(self, token_addresses: List[str]):
+        """Monitor whale wallet movements and transactions"""
+        print("🐋 Whale movement monitor started")
+        
+        while True:
+            try:
+                for token_address in token_addresses:
+                    await self.track_whale_movements(token_address)
+                
+                await asyncio.sleep(5)  # 5-second monitoring interval
+                
+            except Exception as e:
+                print(f"Error in whale monitoring: {e}")
+                await asyncio.sleep(10)
+
+    async def track_whale_movements(self, token_address: str):
+        """Track specific whale movements for a token"""
+        try:
+            # Get token contract
+            token_contract = self.get_token_contract(token_address)
+            if not token_contract:
+                return
+            
+            # Monitor recent transactions
+            latest_block = self.web3_eth.eth.block_number
+            from_block = latest_block - 100  # Last 100 blocks (~20 minutes)
+            
+            # Get transfer events
+            transfer_filter = token_contract.events.Transfer.create_filter(
+                fromBlock=from_block,
+                toBlock='latest'
+            )
+            
+            transfers = transfer_filter.get_all_entries()
+            
+            for transfer in transfers:
+                await self.process_whale_transfer(transfer, token_address)
+                
+        except Exception as e:
+            print(f"Error tracking whale movements for {token_address}: {e}")
+
+    async def process_whale_transfer(self, transfer_event, token_address: str):
+        """Process individual transfer event for whale detection"""
+        try:
+            from_address = transfer_event['args']['from'].lower()
+            to_address = transfer_event['args']['to'].lower()
+            value = transfer_event['args']['value']
+            
+            # Get token price for USD calculation
+            token_price = await self.get_token_price(token_address)
+            token_decimals = await self.get_token_decimals(token_address)
+            
+            if token_price and token_decimals:
+                value_usd = (value / (10 ** token_decimals)) * token_price
+                
+                # Check if this involves a whale wallet
+                whale_involved = False
+                whale_address = None
+                
+                if from_address in self.whale_wallets:
+                    whale_involved = True
+                    whale_address = from_address
+                    direction = 'sell'
+                elif to_address in self.whale_wallets:
+                    whale_involved = True
+                    whale_address = to_address
+                    direction = 'buy'
+                
+                # Check if transaction size qualifies as whale activity
+                if value_usd >= self.whale_thresholds['min_trade_usd']:
+                    if not whale_involved:
+                        # Potential new whale - investigate further
+                        await self.investigate_potential_whale(from_address, to_address, value_usd)
+                    
+                    # Record whale transaction
+                    whale_transaction = {
+                        'token_address': token_address,
+                        'whale_address': whale_address or 'unknown',
+                        'direction': direction if whale_involved else 'unknown',
+                        'value_usd': value_usd,
+                        'timestamp': time.time(),
+                        'tx_hash': transfer_event['transactionHash'].hex(),
+                        'block_number': transfer_event['blockNumber']
+                    }
+                    
+                    await self.record_whale_activity(whale_transaction)
+                    
+        except Exception as e:
+            print(f"Error processing whale transfer: {e}")
+
+    async def investigate_potential_whale(self, from_address: str, to_address: str, transaction_value: float):
+        """Investigate addresses for potential whale status"""
+        try:
+            addresses_to_check = [from_address, to_address]
+            
+            for address in addresses_to_check:
+                if address == '0x0000000000000000000000000000000000000000':  # Skip burn address
+                    continue
+                
+                # Get wallet balance
+                balance_eth = self.web3_eth.eth.get_balance(address)
+                balance_usd = balance_eth / (10**18) * await self.get_eth_price()
+                
+                # Check transaction history volume
+                tx_history = await self.analyze_wallet_history(address)
+                
+                # Calculate influence score
+                influence_score = self.calculate_influence_score(
+                    balance_usd, 
+                    tx_history['total_volume'], 
+                    tx_history['success_rate'],
+                    tx_history['frequency']
+                )
+                
+                # If qualifies as whale, add to tracking
+                if (balance_usd >= self.whale_thresholds['min_balance_usd'] and 
+                    influence_score >= self.whale_thresholds['influence_score_min']):
+                    
+                    await self.add_new_whale(address, balance_usd, influence_score, tx_history)
+                    
+        except Exception as e:
+            print(f"Error investigating potential whale: {e}")
+
+    def calculate_influence_score(self, balance_usd: float, total_volume: float, 
+                                success_rate: float, frequency: float) -> float:
+        """Calculate whale influence score based on multiple factors"""
+        try:
+            # Normalize factors (0-1 scale)
+            balance_score = min(balance_usd / 1000000, 1.0)  # Cap at $1M
+            volume_score = min(total_volume / 5000000, 1.0)  # Cap at $5M
+            success_score = success_rate
+            frequency_score = min(frequency / 100, 1.0)  # Cap at 100 trades/day
+            
+            # Weighted influence score
+            influence = (
+                balance_score * 0.3 +
+                volume_score * 0.3 +
+                success_score * 0.25 +
+                frequency_score * 0.15
+            )
+            
+            return min(influence, 1.0)
+            
+        except Exception:
+            return 0.0
+
+    async def pool_analysis_monitor(self, token_addresses: List[str]):
+        """Monitor liquidity pools for flow indicators"""
+        print("🏊 Pool analysis monitor started")
+        
+        while True:
+            try:
+                for token_address in token_addresses:
+                    await self.analyze_token_pools(token_address)
+                
+                await asyncio.sleep(3)  # 3-second pool monitoring
+                
+            except Exception as e:
+                print(f"Error in pool analysis: {e}")
+                await asyncio.sleep(10)
+
+    async def analyze_token_pools(self, token_address: str):
+        """Comprehensive pool analysis for a token"""
+        try:
+            # Get all pools for the token
+            pools = await self.get_token_pools(token_address)
+            
+            for pool in pools:
+                pool_data = await self.get_detailed_pool_data(pool['address'])
+                
+                if pool_data:
+                    # Calculate flow indicators
+                    flow_indicators = await self.calculate_pool_flow_indicators(pool_data, token_address)
+                    
+                    # Store pool state
+                    self.pool_states[pool['address']] = {
+                        'timestamp': time.time(),
+                        'liquidity_usd': pool_data.get('liquidity_usd', 0),
+                        'volume_24h': pool_data.get('volume_24h', 0),
+                        'price': pool_data.get('price', 0),
+                        'fee_tier': pool_data.get('fee_tier', 0),
+                        'flow_indicators': flow_indicators
+                    }
+                    
+                    # Check for significant changes
+                    await self.detect_pool_anomalies(pool['address'], pool_data, flow_indicators)
+                    
+        except Exception as e:
+            print(f"Error analyzing pools for {token_address}: {e}")
+
+    async def calculate_pool_flow_indicators(self, pool_data: dict, token_address: str) -> dict:
+        """Calculate comprehensive pool flow indicators"""
+        try:
+            indicators = {}
+            
+            # Liquidity Flow Indicators
+            current_liquidity = pool_data.get('liquidity_usd', 0)
+            historical_liquidity = self.get_historical_pool_liquidity(pool_data['address'])
+            
+            if historical_liquidity:
+                liquidity_change_1h = (current_liquidity - historical_liquidity['1h']) / historical_liquidity['1h']
+                liquidity_change_24h = (current_liquidity - historical_liquidity['24h']) / historical_liquidity['24h']
+                
+                indicators['liquidity_flow'] = {
+                    'change_1h': liquidity_change_1h,
+                    'change_24h': liquidity_change_24h,
+                    'trend': 'increasing' if liquidity_change_1h > 0.02 else 'decreasing' if liquidity_change_1h < -0.02 else 'stable'
+                }
+            
+            # Volume Flow Indicators
+            current_volume = pool_data.get('volume_24h', 0)
+            avg_volume = await self.get_average_volume(pool_data['address'], days=7)
+            
+            if avg_volume > 0:
+                volume_ratio = current_volume / avg_volume
+                indicators['volume_flow'] = {
+                    'ratio_to_avg': volume_ratio,
+                    'spike_detected': volume_ratio > self.pool_analysis_params['volume_spike_threshold'],
+                    'intensity': 'high' if volume_ratio > 5 else 'medium' if volume_ratio > 2 else 'low'
+                }
+            
+            # Price Impact Analysis
+            price_impact = await self.calculate_price_impact(pool_data['address'], 10000)  # $10K trade impact
+            indicators['price_impact'] = {
+                'impact_10k': price_impact,
+                'liquidity_depth': 'deep' if price_impact < 0.01 else 'medium' if price_impact < 0.05 else 'shallow'
+            }
+            
+            # Smart Money Flow Detection
+            smart_money_flow = await self.detect_smart_money_flow(pool_data['address'], token_address)
+            indicators['smart_money'] = smart_money_flow
+            
+            # Arbitrage Opportunity Detection
+            arb_opportunities = await self.detect_arbitrage_opportunities(token_address, pool_data)
+            indicators['arbitrage'] = arb_opportunities
+            
+            return indicators
+            
+        except Exception as e:
+            print(f"Error calculating pool flow indicators: {e}")
+            return {}
+
+    async def mempool_surveillance(self, token_addresses: List[str]):
+        """Monitor mempool for pending transactions"""
+        print("📡 Mempool surveillance started")
+        
+        while True:
+            try:
+                for token_address in token_addresses:
+                    await self.monitor_token_mempool(token_address)
+                
+                await asyncio.sleep(1)  # 1-second mempool monitoring
+                
+            except Exception as e:
+                print(f"Error in mempool monitoring: {e}")
+                await asyncio.sleep(5)
+
+    async def monitor_token_mempool(self, token_address: str):
+        """Monitor mempool for specific token transactions"""
+        try:
+            # Get pending transactions (this would connect to mempool APIs or run a node)
+            pending_txs = await self.get_pending_transactions(token_address)
+            
+            for tx in pending_txs:
+                # Analyze transaction for flow indicators
+                mempool_indicators = await self.analyze_mempool_transaction(tx, token_address)
+                
+                # Store in mempool flow data
+                self.mempool_flows[token_address].append({
+                    'timestamp': time.time(),
+                    'tx_hash': tx.get('hash'),
+                    'value_usd': tx.get('value_usd', 0),
+                    'gas_price': tx.get('gas_price', 0),
+                    'indicators': mempool_indicators
+                })
+                
+                # Check for significant mempool activity
+                await self.detect_mempool_anomalies(token_address, tx, mempool_indicators)
+                
+        except Exception as e:
+            print(f"Error monitoring mempool for {token_address}: {e}")
+
+    async def analyze_mempool_transaction(self, tx: dict, token_address: str) -> dict:
+        """Analyze individual mempool transaction"""
+        try:
+            indicators = {}
+            
+            # Gas analysis
+            gas_price = tx.get('gas_price', 0)
+            gas_percentile = await self.calculate_gas_percentile(gas_price)
+            
+            indicators['gas_analysis'] = {
+                'gas_price': gas_price,
+                'percentile': gas_percentile,
+                'urgency': 'high' if gas_percentile > 90 else 'medium' if gas_percentile > 75 else 'low'
+            }
+            
+            # Transaction size analysis
+            value_usd = tx.get('value_usd', 0)
+            indicators['size_analysis'] = {
+                'value_usd': value_usd,
+                'category': 'whale' if value_usd > 50000 else 'large' if value_usd > 10000 else 'medium' if value_usd > 1000 else 'small'
+            }
+            
+            # Wallet analysis
+            from_address = tx.get('from', '').lower()
+            to_address = tx.get('to', '').lower()
+            
+            indicators['wallet_analysis'] = {
+                'from_whale': from_address in self.whale_wallets,
+                'to_whale': to_address in self.whale_wallets,
+                'whale_influence': self.whale_wallets.get(from_address, {}).get('influence_score', 0)
+            }
+            
+            # MEV detection
+            mev_indicators = await self.detect_mev_activity(tx, token_address)
+            indicators['mev_analysis'] = mev_indicators
+            
+            return indicators
+            
+        except Exception as e:
+            print(f"Error analyzing mempool transaction: {e}")
+            return {}
+
+    async def flow_indicator_calculator(self, token_addresses: List[str]):
+        """Calculate composite flow indicators for price prediction"""
+        print("📊 Flow indicator calculator started")
+        
+        while True:
+            try:
+                for token_address in token_addresses:
+                    composite_indicators = await self.calculate_composite_flow_indicators(token_address)
+                    self.flow_indicators[token_address] = composite_indicators
+                
+                await asyncio.sleep(2)  # 2-second calculation interval
+                
+            except Exception as e:
+                print(f"Error calculating flow indicators: {e}")
+                await asyncio.sleep(10)
+
+    async def calculate_composite_flow_indicators(self, token_address: str) -> dict:
+        """Calculate composite flow indicators combining all data sources"""
+        try:
+            composite = {}
+            
+            # Whale Flow Score (0-100)
+            whale_flow = await self.calculate_whale_flow_score(token_address)
+            composite['whale_flow_score'] = whale_flow
+            
+            # Pool Health Score (0-100)
+            pool_health = await self.calculate_pool_health_score(token_address)
+            composite['pool_health_score'] = pool_health
+            
+            # Mempool Pressure Score (0-100)
+            mempool_pressure = await self.calculate_mempool_pressure_score(token_address)
+            composite['mempool_pressure_score'] = mempool_pressure
+            
+            # Smart Money Confidence (0-100)
+            smart_money = await self.calculate_smart_money_confidence(token_address)
+            composite['smart_money_confidence'] = smart_money
+            
+            # Overall Flow Sentiment (-100 to +100)
+            flow_sentiment = self.calculate_flow_sentiment(whale_flow, pool_health, mempool_pressure, smart_money)
+            composite['flow_sentiment'] = flow_sentiment
+            
+            # Price Movement Prediction
+            price_prediction = await self.generate_flow_based_prediction(token_address, composite)
+            composite['price_prediction'] = price_prediction
+            
+            return composite
+            
+        except Exception as e:
+            print(f"Error calculating composite indicators for {token_address}: {e}")
+            return {}
+
+    async def calculate_whale_flow_score(self, token_address: str) -> float:
+        """Calculate whale flow score based on recent whale activity"""
+        try:
+            # Get recent whale transactions (last hour)
+            recent_whale_activity = await self.get_recent_whale_activity(token_address, hours=1)
+            
+            if not recent_whale_activity:
+                return 50.0  # Neutral score
+            
+            buy_volume = sum(tx['value_usd'] for tx in recent_whale_activity if tx['direction'] == 'buy')
+            sell_volume = sum(tx['value_usd'] for tx in recent_whale_activity if tx['direction'] == 'sell')
+            
+            total_volume = buy_volume + sell_volume
+            if total_volume == 0:
+                return 50.0
+            
+            # Calculate whale flow bias
+            whale_bias = (buy_volume - sell_volume) / total_volume
+            
+            # Convert to 0-100 score (50 = neutral, >50 = bullish, <50 = bearish)
+            whale_flow_score = 50 + (whale_bias * 50)
+            
+            return max(0, min(100, whale_flow_score))
+            
+        except Exception:
+            return 50.0
+
+    async def calculate_pool_health_score(self, token_address: str) -> float:
+        """Calculate pool health score based on liquidity and volume trends"""
+        try:
+            pools = await self.get_token_pools(token_address)
+            if not pools:
+                return 30.0  # Low score for no pools
+            
+            total_score = 0
+            pool_count = 0
+            
+            for pool in pools:
+                pool_address = pool['address']
+                current_state = self.pool_states.get(pool_address, {})
+                
+                if not current_state:
+                    continue
+                
+                pool_score = 50.0  # Base score
+                
+                # Liquidity trend component
+                flow_indicators = current_state.get('flow_indicators', {})
+                liquidity_flow = flow_indicators.get('liquidity_flow', {})
+                
+                if liquidity_flow:
+                    liquidity_trend = liquidity_flow.get('change_1h', 0)
+                    pool_score += min(25, max(-25, liquidity_trend * 100))  # ±25 points
+                
+                # Volume health component
+                volume_flow = flow_indicators.get('volume_flow', {})
+                if volume_flow:
+                    volume_ratio = volume_flow.get('ratio_to_avg', 1)
+                    if volume_ratio > 1.5:
+                        pool_score += 15  # High volume boost
+                    elif volume_ratio < 0.5:
+                        pool_score -= 15  # Low volume penalty
+                
+                # Price impact component (lower impact = higher score)
+                price_impact = flow_indicators.get('price_impact', {})
+                if price_impact:
+                    impact_10k = price_impact.get('impact_10k', 0.1)
+                    if impact_10k < 0.02:
+                        pool_score += 10  # Deep liquidity bonus
+                    elif impact_10k > 0.1:
+                        pool_score -= 10  # Shallow liquidity penalty
+                
+                total_score += pool_score
+                pool_count += 1
+            
+            if pool_count == 0:
+                return 30.0
+            
+            avg_score = total_score / pool_count
+            return max(0, min(100, avg_score))
+            
+        except Exception:
+            return 50.0
+
+    async def price_prediction_engine(self, token_addresses: List[str]):
+        """Generate price predictions based on flow indicators"""
+        print("🔮 Price prediction engine started")
+        
+        while True:
+            try:
+                for token_address in token_addresses:
+                    prediction = await self.generate_comprehensive_price_prediction(token_address)
+                    self.price_predictions[token_address] = prediction
+                
+                await asyncio.sleep(5)  # 5-second prediction updates
+                
+            except Exception as e:
+                print(f"Error in price prediction: {e}")
+                await asyncio.sleep(10)
+
+    async def generate_comprehensive_price_prediction(self, token_address: str) -> dict:
+        """Generate comprehensive price prediction using all flow indicators"""
+        try:
+            # Get current flow indicators
+            indicators = self.flow_indicators.get(token_address, {})
+            if not indicators:
+                return {'confidence': 0, 'direction': 'neutral'}
+            
+            # Get current price
+            current_price = await self.get_token_price(token_address)
+            if not current_price:
+                return {'confidence': 0, 'direction': 'neutral'}
+            
+            # Prediction components
+            whale_prediction = self.whale_flow_prediction(indicators.get('whale_flow_score', 50))
+            pool_prediction = self.pool_health_prediction(indicators.get('pool_health_score', 50))
+            mempool_prediction = self.mempool_pressure_prediction(indicators.get('mempool_pressure_score', 50))
+            smart_money_prediction = self.smart_money_prediction(indicators.get('smart_money_confidence', 50))
+            
+            # Weighted prediction
+            weights = {'whale': 0.35, 'pool': 0.25, 'mempool': 0.25, 'smart_money': 0.15}
+            
+            weighted_direction = (
+                whale_prediction['direction_score'] * weights['whale'] +
+                pool_prediction['direction_score'] * weights['pool'] +
+                mempool_prediction['direction_score'] * weights['mempool'] +
+                smart_money_prediction['direction_score'] * weights['smart_money']
+            )
+            
+            # Calculate confidence
+            confidence_scores = [
+                whale_prediction['confidence'],
+                pool_prediction['confidence'],
+                mempool_prediction['confidence'],
+                smart_money_prediction['confidence']
+            ]
+            
+            overall_confidence = np.mean(confidence_scores) * (
+                1 - (np.std(confidence_scores) / np.mean(confidence_scores)) if np.mean(confidence_scores) > 0 else 0
+            )
+            
+            # Determine direction
+            if weighted_direction > 0.6:
+                direction = 'bullish'
+                target_change = min(0.15, weighted_direction * 0.2)  # Cap at 15%
+            elif weighted_direction < 0.4:
+                direction = 'bearish'
+                target_change = max(-0.15, (weighted_direction - 1) * 0.2)  # Cap at -15%
+            else:
+                direction = 'neutral'
+                target_change = 0
+            
+            # Time horizon prediction
+            time_horizons = {
+                '5m': target_change * 0.3,
+                '15m': target_change * 0.6,
+                '1h': target_change,
+                '4h': target_change * 1.5
+            }
+            
+            prediction = {
+                'timestamp': time.time(),
+                'current_price': current_price,
+                'direction': direction,
+                'confidence': min(100, max(0, overall_confidence)),
+                'target_change_pct': target_change * 100,
+                'time_horizons': time_horizons,
+                'components': {
+                    'whale_flow': whale_prediction,
+                    'pool_health': pool_prediction,
+                    'mempool_pressure': mempool_prediction,
+                    'smart_money': smart_money_prediction
+                },
+                'flow_sentiment': indicators.get('flow_sentiment', 0)
+            }
+            
+            return prediction
+            
+        except Exception as e:
+            print(f"Error generating price prediction for {token_address}: {e}")
+            return {'confidence': 0, 'direction': 'neutral', 'error': str(e)}
+
+    def whale_flow_prediction(self, whale_score: float) -> dict:
+        """Generate prediction component based on whale flow"""
+        if whale_score > 70:
+            return {'direction_score': 0.8, 'confidence': min(90, whale_score)}
+        elif whale_score < 30:
+            return {'direction_score': 0.2, 'confidence': min(90, 100 - whale_score)}
+        else:
+            return {'direction_score': 0.5, 'confidence': max(20, 60 - abs(whale_score - 50))}
+
+    def pool_health_prediction(self, pool_score: float) -> dict:
+        """Generate prediction component based on pool health"""
+        # High pool health generally indicates stability and potential for growth
+        if pool_score > 75:
+            return {'direction_score': 0.7, 'confidence': min(85, pool_score)}
+        elif pool_score < 35:
+            return {'direction_score': 0.3, 'confidence': min(80, 100 - pool_score)}
+        else:
+            return {'direction_score': 0.5, 'confidence': max(30, pool_score)}
+
+    def mempool_pressure_prediction(self, pressure_score: float) -> dict:
+        """Generate prediction component based on mempool pressure"""
+        # High mempool pressure can indicate incoming volatility
+        if pressure_score > 80:
+            return {'direction_score': 0.6, 'confidence': min(75, pressure_score)}  # Moderate bullish bias
+        elif pressure_score > 60:
+            return {'direction_score': 0.5, 'confidence': max(40, pressure_score)}  # Neutral but confident
+        else:
+            return {'direction_score': 0.4, 'confidence': max(20, pressure_score)}  # Slightly bearish
+
+    def smart_money_prediction(self, smart_money_score: float) -> dict:
+        """Generate prediction component based on smart money confidence"""
+        # Smart money is typically most reliable indicator
+        if smart_money_score > 75:
+            return {'direction_score': 0.8, 'confidence': min(95, smart_money_score)}
+        elif smart_money_score < 25:
+            return {'direction_score': 0.2, 'confidence': min(95, 100 - smart_money_score)}
+        else:
+            return {'direction_score': 0.5, 'confidence': max(40, smart_money_score)}
+
+    # Helper methods for data fetching and analysis
+    async def get_token_price(self, token_address: str) -> float:
+        """Get current token price in USD"""
+        try:
+            # This would integrate with DexScreener or other price APIs
+            url = f"https://api.dexscreener.com/latest/dex/tokens/{token_address}"
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url) as response:
+                    if response.status == 200:
+                        data = await response.json()
+                        pairs = data.get('pairs', [])
+                        if pairs:
+                            return float(pairs[0].get('priceUsd', 0))
+            return 0.0
+        except Exception:
+            return 0.0
+
+    async def get_token_pools(self, token_address: str) -> List[dict]:
+        """Get all liquidity pools for a token"""
+        try:
+            # This would query DEX APIs for pool information
+            # Placeholder implementation
+            return [
+                {'address': f'0x{token_address[2:]}pool1', 'dex': 'uniswap'},
+                {'address': f'0x{token_address[2:]}pool2', 'dex': 'sushiswap'}
+            ]
+        except Exception:
+            return []
+
+    def get_token_contract(self, token_address: str):
+        """Get token contract instance"""
+        try:
+            # Standard ERC-20 ABI
+            erc20_abi = [
+                {
+                    "anonymous": False,
+                    "inputs": [
+                        {"indexed": True, "name": "from", "type": "address"},
+                        {"indexed": True, "name": "to", "type": "address"},
+                        {"indexed": False, "name": "value", "type": "uint256"}
+                    ],
+                    "name": "Transfer",
+                    "type": "event"
+                }
+            ]
+            
+            return self.web3_eth.eth.contract(
+                address=Web3.to_checksum_address(token_address),
+                abi=erc20_abi
+            )
+        except Exception:
+            return None
+
+    async def flow_alert_system(self):
+        """Generate real-time alerts based on flow indicators"""
+        print("🚨 Flow alert system started")
+        
+        while True:
+            try:
+                await self.generate_flow_alerts()
+                await asyncio.sleep(1)  # 1-second alert checking
+                
+            except Exception as e:
+                print(f"Error in alert system: {e}")
+                await asyncio.sleep(5)
+
+    async def generate_flow_alerts(self):
+        """Generate alerts for significant flow events"""
+        try:
+            for token_address, indicators in self.flow_indicators.items():
+                alerts = []
+                
+                # Whale flow alerts
+                whale_score = indicators.get('whale_flow_score', 50)
+                if whale_score > 85:
+                    alerts.append({
+                        'type': 'WHALE_ACCUMULATION',
+                        'severity': 'HIGH',
+                        'message': f'Strong whale accumulation detected (Score: {whale_score:.1f})',
+                        'token': token_address
+                    })
+                elif whale_score < 15:
+                    alerts.append({
+                        'type': 'WHALE_DISTRIBUTION',
+                        'severity': 'HIGH',
+                        'message': f'Heavy whale selling detected (Score: {whale_score:.1f})',
+                        'token': token_address
+                    })
+                
+                # Pool health alerts
+                pool_health = indicators.get('pool_health_score', 50)
+                if pool_health < 25:
+                    alerts.append({
+                        'type': 'POOL_DISTRESS',
+                        'severity': 'MEDIUM',
+                        'message': f'Pool health deteriorating (Score: {pool_health:.1f})',
+                        'token': token_address
+                    })
+                
+                # Price prediction alerts
+                prediction = self.price_predictions.get(token_address, {})
+                if prediction.get('confidence', 0) > 75:
+                    direction = prediction.get('direction', 'neutral')
+                    target_change = prediction.get('target_change_pct', 0)
+                    
+                    if abs(target_change) > 5:  # >5% predicted movement
+                        alerts.append({
+                            'type': 'PRICE_MOVEMENT',
+                            'severity': 'HIGH',
+                            'message': f'Predicted {direction} movement: {target_change:+.1f}% (Confidence: {prediction["confidence"]:.1f}%)',
+                            'token': token_address
+                        })
+                
+                # Broadcast alerts
+                for alert in alerts:
+                    await self.broadcast_alert(alert)
+                    
+        except Exception as e:
+            print(f"Error generating alerts: {e}")
+
+    async def broadcast_alert(self, alert: dict):
+        """Broadcast alert to connected clients"""
+        try:
+            # This would integrate with your WebSocket system
+            alert_message = {
+                'timestamp': time.time(),
+                'type': 'FLOW_ALERT',
+                'data': alert
+            }
+            
+            print(f"🚨 {alert['type']}: {alert['message']}")
+            
+            # Add to TX Sniper dashboard notification system
+            # await self.websocket_manager.broadcast(alert_message)
+            
+        except Exception as e:
+            print(f"Error broadcasting alert: {e}")
+
+# Integration with TX Sniper System
+class MemecoinFlowIntegration:
+    def __init__(self, tx_sniper_system):
+        self.tx_sniper = tx_sniper_system
+        self.flow_tracker = MemecoinFlowTracker()
+        self.integration_active = False
+
+    async def start_integration(self, token_addresses: List[str]):
+        """Start integrated memecoin flow tracking with TX Sniper"""
+        print("🔗 Starting TX Sniper + Memecoin Flow Integration")
+        
+        self.integration_active = True
+        
+        # Start flow tracking
+        flow_task = asyncio.create_task(
+            self.flow_tracker.start_flow_monitoring(token_addresses)
+        )
+        
+        # Start integration bridge
+        bridge_task = asyncio.create_task(
+            self.flow_integration_bridge()
+        )
+        
+        await asyncio.gather(flow_task, bridge_task)
+
+    async def flow_integration_bridge(self):
+        """Bridge flow indicators with TX Sniper trading decisions"""
+        while self.integration_active:
+            try:
+                # Get flow indicators for all tracked tokens
+                for token_address in self.flow_tracker.flow_indicators.keys():
+                    flow_data = self.flow_tracker.flow_indicators[token_address]
+                    price_prediction = self.flow_tracker.price_predictions.get

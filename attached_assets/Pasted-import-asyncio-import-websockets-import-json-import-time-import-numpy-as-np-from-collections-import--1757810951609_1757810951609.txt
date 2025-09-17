@@ -1,0 +1,500 @@
+import asyncio
+import websockets
+import json
+import time
+import numpy as np
+from collections import deque, defaultdict
+from datetime import datetime, timedelta
+import requests
+from typing import Dict, List, Tuple
+import threading
+import sqlite3
+
+class DynamicPriceVolatilityEngine:
+    def __init__(self):
+        self.price_history = defaultdict(lambda: deque(maxlen=100))  # Store last 100 price points
+        self.volatility_cache = {}
+        self.last_prices = {}
+        self.subscribers = []  # WebSocket connections for real-time updates
+        self.running = True
+        
+        # Database for persistent storage
+        self.init_database()
+        
+        # Price sources configuration
+        self.price_sources = {
+            'dexscreener': 'https://api.dexscreener.com/latest/dex/pairs',
+            'moralis': 'https://deep-index.moralis.io/api/v2',
+            'coingecko': 'https://api.coingecko.com/api/v3'
+        }
+        
+        # Volatility calculation parameters
+        self.volatility_windows = {
+            '1m': 12,    # 12 data points for 1-minute volatility
+            '5m': 60,    # 60 data points for 5-minute volatility  
+            '1h': 720    # 720 data points for 1-hour volatility
+        }
+        
+    def init_database(self):
+        """Initialize SQLite database for price history"""
+        self.conn = sqlite3.connect('price_data.db', check_same_thread=False)
+        self.conn.execute('''
+            CREATE TABLE IF NOT EXISTS price_history (
+                token_address TEXT,
+                timestamp REAL,
+                price REAL,
+                volume_24h REAL,
+                market_cap REAL,
+                PRIMARY KEY (token_address, timestamp)
+            )
+        ''')
+        self.conn.commit()
+
+    async def fetch_real_time_price(self, token_address: str, chain_id: str = 'ethereum') -> Dict:
+        """Fetch real-time price from multiple sources with fallback"""
+        price_data = {}
+        
+        try:
+            # Primary source: DexScreener
+            dex_data = await self.get_dexscreener_price(token_address)
+            if dex_data:
+                price_data.update(dex_data)
+            
+            # Fallback: Direct DEX price feeds
+            if not price_data.get('price'):
+                uniswap_data = await self.get_uniswap_price(token_address)
+                if uniswap_data:
+                    price_data.update(uniswap_data)
+            
+            # Store in database
+            if price_data.get('price'):
+                self.store_price_data(token_address, price_data)
+            
+            return price_data
+            
+        except Exception as e:
+            print(f"Error fetching price for {token_address}: {e}")
+            return {}
+
+    async def get_dexscreener_price(self, token_address: str) -> Dict:
+        """Get price data from DexScreener API"""
+        try:
+            url = f"https://api.dexscreener.com/latest/dex/tokens/{token_address}"
+            response = requests.get(url, timeout=5)
+            
+            if response.status_code == 200:
+                data = response.json()
+                pairs = data.get('pairs', [])
+                
+                if pairs:
+                    # Get the pair with highest liquidity
+                    main_pair = max(pairs, key=lambda x: float(x.get('liquidity', {}).get('usd', 0)))
+                    
+                    return {
+                        'price': float(main_pair.get('priceUsd', 0)),
+                        'volume_24h': float(main_pair.get('volume', {}).get('h24', 0) or 0),
+                        'market_cap': float(main_pair.get('marketCap', 0) or 0),
+                        'liquidity': float(main_pair.get('liquidity', {}).get('usd', 0) or 0),
+                        'price_change_24h': float(main_pair.get('priceChange', {}).get('h24', 0) or 0),
+                        'timestamp': time.time(),
+                        'source': 'dexscreener'
+                    }
+            
+            return {}
+            
+        except Exception as e:
+            print(f"DexScreener API error: {e}")
+            return {}
+
+    async def get_uniswap_price(self, token_address: str) -> Dict:
+        """Get price data directly from Uniswap V3 subgraph"""
+        try:
+            query = """
+            {
+                token(id: "%s") {
+                    derivedETH
+                    totalLiquidity
+                    volume
+                    volumeUSD
+                    txCount
+                }
+                bundle(id: "1") {
+                    ethPriceUSD
+                }
+            }
+            """ % token_address.lower()
+            
+            url = "https://api.thegraph.com/subgraphs/name/uniswap/uniswap-v3"
+            response = requests.post(url, json={'query': query}, timeout=5)
+            
+            if response.status_code == 200:
+                data = response.json()
+                token_data = data.get('data', {}).get('token')
+                bundle_data = data.get('data', {}).get('bundle')
+                
+                if token_data and bundle_data:
+                    eth_price = float(bundle_data.get('ethPriceUSD', 0))
+                    token_eth_price = float(token_data.get('derivedETH', 0))
+                    token_usd_price = token_eth_price * eth_price
+                    
+                    return {
+                        'price': token_usd_price,
+                        'volume_24h': float(token_data.get('volumeUSD', 0)),
+                        'liquidity': float(token_data.get('totalLiquidity', 0)) * token_usd_price,
+                        'timestamp': time.time(),
+                        'source': 'uniswap'
+                    }
+            
+            return {}
+            
+        except Exception as e:
+            print(f"Uniswap API error: {e}")
+            return {}
+
+    def store_price_data(self, token_address: str, price_data: Dict):
+        """Store price data in database and memory"""
+        try:
+            # Store in database
+            self.conn.execute('''
+                INSERT OR REPLACE INTO price_history 
+                (token_address, timestamp, price, volume_24h, market_cap)
+                VALUES (?, ?, ?, ?, ?)
+            ''', (
+                token_address,
+                price_data.get('timestamp', time.time()),
+                price_data.get('price', 0),
+                price_data.get('volume_24h', 0),
+                price_data.get('market_cap', 0)
+            ))
+            self.conn.commit()
+            
+            # Store in memory for volatility calculations
+            price = price_data.get('price', 0)
+            if price > 0:
+                self.price_history[token_address].append({
+                    'price': price,
+                    'timestamp': time.time(),
+                    'volume': price_data.get('volume_24h', 0)
+                })
+                self.last_prices[token_address] = price_data
+                
+        except Exception as e:
+            print(f"Error storing price data: {e}")
+
+    def calculate_volatility(self, token_address: str, window: str = '1h') -> Dict:
+        """Calculate dynamic volatility metrics"""
+        if token_address not in self.price_history:
+            return {'volatility': 0, 'trend': 'neutral'}
+        
+        price_data = list(self.price_history[token_address])
+        window_size = self.volatility_windows.get(window, 60)
+        
+        if len(price_data) < 2:
+            return {'volatility': 0, 'trend': 'neutral'}
+        
+        # Use last N data points based on window
+        recent_data = price_data[-window_size:]
+        prices = [float(d['price']) for d in recent_data if d['price'] > 0]
+        
+        if len(prices) < 2:
+            return {'volatility': 0, 'trend': 'neutral'}
+        
+        # Calculate returns
+        returns = [(prices[i] - prices[i-1]) / prices[i-1] for i in range(1, len(prices))]
+        
+        # Calculate volatility (standard deviation of returns)
+        volatility = np.std(returns) * 100 if returns else 0
+        
+        # Calculate trend
+        price_change = (prices[-1] - prices[0]) / prices[0] * 100 if prices[0] > 0 else 0
+        
+        trend = 'bullish' if price_change > 2 else 'bearish' if price_change < -2 else 'neutral'
+        
+        # Additional metrics
+        max_price = max(prices)
+        min_price = min(prices)
+        price_range = (max_price - min_price) / min_price * 100 if min_price > 0 else 0
+        
+        volatility_data = {
+            'volatility': round(volatility, 2),
+            'trend': trend,
+            'price_change_pct': round(price_change, 2),
+            'price_range_pct': round(price_range, 2),
+            'data_points': len(prices),
+            'window': window,
+            'timestamp': time.time()
+        }
+        
+        # Cache the result
+        self.volatility_cache[f"{token_address}_{window}"] = volatility_data
+        
+        return volatility_data
+
+    async def start_real_time_updates(self, token_addresses: List[str], update_interval: int = 5):
+        """Start real-time price and volatility updates"""
+        while self.running:
+            try:
+                update_batch = []
+                
+                for token_address in token_addresses:
+                    # Fetch latest price
+                    price_data = await self.fetch_real_time_price(token_address)
+                    
+                    if price_data:
+                        # Calculate volatility for multiple windows
+                        volatility_1m = self.calculate_volatility(token_address, '1m')
+                        volatility_5m = self.calculate_volatility(token_address, '5m')
+                        volatility_1h = self.calculate_volatility(token_address, '1h')
+                        
+                        # Combine data for frontend
+                        combined_data = {
+                            'token_address': token_address,
+                            'price': price_data.get('price', 0),
+                            'price_change_24h': price_data.get('price_change_24h', 0),
+                            'volume_24h': price_data.get('volume_24h', 0),
+                            'market_cap': price_data.get('market_cap', 0),
+                            'liquidity': price_data.get('liquidity', 0),
+                            'volatility': {
+                                '1m': volatility_1m,
+                                '5m': volatility_5m,
+                                '1h': volatility_1h
+                            },
+                            'timestamp': time.time(),
+                            'source': price_data.get('source', 'unknown')
+                        }
+                        
+                        update_batch.append(combined_data)
+                
+                # Broadcast updates to all subscribers
+                if update_batch:
+                    await self.broadcast_updates(update_batch)
+                
+                # Wait before next update
+                await asyncio.sleep(update_interval)
+                
+            except Exception as e:
+                print(f"Error in real-time updates: {e}")
+                await asyncio.sleep(update_interval)
+
+    async def broadcast_updates(self, update_batch: List[Dict]):
+        """Broadcast updates to WebSocket subscribers"""
+        if not self.subscribers:
+            return
+        
+        message = {
+            'type': 'price_volatility_update',
+            'data': update_batch,
+            'timestamp': time.time()
+        }
+        
+        # Send to all connected subscribers
+        disconnected = []
+        for subscriber in self.subscribers:
+            try:
+                await subscriber.send(json.dumps(message))
+            except:
+                disconnected.append(subscriber)
+        
+        # Remove disconnected subscribers
+        for subscriber in disconnected:
+            self.subscribers.remove(subscriber)
+
+    def get_risk_score(self, token_address: str) -> Dict:
+        """Calculate dynamic risk score based on volatility and other factors"""
+        volatility_1h = self.volatility_cache.get(f"{token_address}_1h", {})
+        last_price_data = self.last_prices.get(token_address, {})
+        
+        risk_factors = {
+            'volatility': volatility_1h.get('volatility', 0),
+            'liquidity': last_price_data.get('liquidity', 0),
+            'volume': last_price_data.get('volume_24h', 0),
+            'market_cap': last_price_data.get('market_cap', 0)
+        }
+        
+        # Calculate risk score (0-100)
+        risk_score = 0
+        
+        # Volatility risk (0-40 points)
+        vol = risk_factors['volatility']
+        if vol > 50:
+            risk_score += 40
+        elif vol > 20:
+            risk_score += 30
+        elif vol > 10:
+            risk_score += 20
+        elif vol > 5:
+            risk_score += 10
+        
+        # Liquidity risk (0-25 points)
+        liquidity = risk_factors['liquidity']
+        if liquidity < 50000:
+            risk_score += 25
+        elif liquidity < 100000:
+            risk_score += 20
+        elif liquidity < 500000:
+            risk_score += 15
+        elif liquidity < 1000000:
+            risk_score += 10
+        elif liquidity < 5000000:
+            risk_score += 5
+        
+        # Volume risk (0-20 points)
+        volume = risk_factors['volume']
+        if volume < 10000:
+            risk_score += 20
+        elif volume < 50000:
+            risk_score += 15
+        elif volume < 100000:
+            risk_score += 10
+        elif volume < 500000:
+            risk_score += 5
+        
+        # Market cap risk (0-15 points)
+        market_cap = risk_factors['market_cap']
+        if market_cap < 100000:
+            risk_score += 15
+        elif market_cap < 500000:
+            risk_score += 12
+        elif market_cap < 1000000:
+            risk_score += 9
+        elif market_cap < 5000000:
+            risk_score += 6
+        elif market_cap < 10000000:
+            risk_score += 3
+        
+        # Determine risk level
+        if risk_score >= 70:
+            risk_level = 'High'
+            risk_color = '#ff4444'
+        elif risk_score >= 40:
+            risk_level = 'Med'
+            risk_color = '#ffaa00'
+        else:
+            risk_level = 'Low'
+            risk_color = '#44ff44'
+        
+        return {
+            'score': min(risk_score, 100),
+            'level': risk_level,
+            'color': risk_color,
+            'factors': risk_factors
+        }
+
+# WebSocket Server for Real-time Updates
+class RealTimeWebSocketServer:
+    def __init__(self, price_engine: DynamicPriceVolatilityEngine, port: int = 8765):
+        self.price_engine = price_engine
+        self.port = port
+        self.server = None
+
+    async def handle_client(self, websocket, path):
+        """Handle WebSocket client connections"""
+        print(f"Client connected: {websocket.remote_address}")
+        self.price_engine.subscribers.append(websocket)
+        
+        try:
+            async for message in websocket:
+                # Handle client messages (e.g., subscribe to specific tokens)
+                try:
+                    data = json.loads(message)
+                    await self.process_client_message(websocket, data)
+                except json.JSONDecodeError:
+                    pass
+        except:
+            pass
+        finally:
+            if websocket in self.price_engine.subscribers:
+                self.price_engine.subscribers.remove(websocket)
+            print(f"Client disconnected: {websocket.remote_address}")
+
+    async def process_client_message(self, websocket, data):
+        """Process messages from clients"""
+        if data.get('type') == 'subscribe_tokens':
+            tokens = data.get('tokens', [])
+            # Send current data for requested tokens
+            current_data = []
+            for token in tokens:
+                if token in self.price_engine.last_prices:
+                    price_data = self.price_engine.last_prices[token]
+                    volatility_data = self.price_engine.calculate_volatility(token)
+                    risk_data = self.price_engine.get_risk_score(token)
+                    
+                    current_data.append({
+                        'token_address': token,
+                        'price': price_data.get('price', 0),
+                        'volatility': volatility_data,
+                        'risk': risk_data
+                    })
+            
+            if current_data:
+                await websocket.send(json.dumps({
+                    'type': 'initial_data',
+                    'data': current_data
+                }))
+
+    async def start_server(self):
+        """Start the WebSocket server"""
+        print(f"Starting WebSocket server on port {self.port}")
+        self.server = await websockets.serve(
+            self.handle_client, 
+            "localhost", 
+            self.port
+        )
+        await self.server.wait_closed()
+
+# Integration with your existing TX Sniper system
+class TXSniperDynamicPriceSystem:
+    def __init__(self):
+        self.price_engine = DynamicPriceVolatilityEngine()
+        self.websocket_server = RealTimeWebSocketServer(self.price_engine)
+        self.tracked_tokens = set()
+
+    def add_token(self, token_address: str):
+        """Add a new token to track"""
+        self.tracked_tokens.add(token_address)
+        print(f"Now tracking: {token_address}")
+
+    def remove_token(self, token_address: str):
+        """Remove token from tracking"""
+        self.tracked_tokens.discard(token_address)
+        print(f"Stopped tracking: {token_address}")
+
+    async def start_system(self):
+        """Start the complete dynamic price system"""
+        # Start price updates in background
+        price_task = asyncio.create_task(
+            self.price_engine.start_real_time_updates(
+                list(self.tracked_tokens), 
+                update_interval=5
+            )
+        )
+        
+        # Start WebSocket server
+        websocket_task = asyncio.create_task(
+            self.websocket_server.start_server()
+        )
+        
+        # Wait for both tasks
+        await asyncio.gather(price_task, websocket_task)
+
+# Usage Example for your TX Sniper system
+async def main():
+    # Initialize the system
+    tx_sniper = TXSniperDynamicPriceSystem()
+    
+    # Add tokens from your interface
+    tokens_to_track = [
+        "0x867426655633DCb42Ba14293Ee667f8b74C40b06",  # Ecol
+        "0x8EB60f5AF5743a3d8D3ac38BbfE6A8fd976CB6A9",  # Marginswap
+        # Add more tokens from your interface
+    ]
+    
+    for token in tokens_to_track:
+        tx_sniper.add_token(token)
+    
+    # Start the system
+    print("Starting TX Sniper Dynamic Price System...")
+    await tx_sniper.start_system()
+
+if __name__ == "__main__":
+    asyncio.run(main())

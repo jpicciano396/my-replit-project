@@ -1,0 +1,91 @@
+Content-Security-Policy warnings 4
+Feature Policy: Skipping unsupported feature name “clipboard-write”. index-C6PFmiSL.js:2594:22700
+Feature Policy: Skipping unsupported feature name “clipboard-write”. index-C6PFmiSL.js:2594:22854
+Feature Policy: Skipping unsupported feature name “clipboard-write”. index-C6PFmiSL.js:2594:22970
+Feature Policy: Skipping unsupported feature name “clipboard-write”. index-C6PFmiSL.js:2598:28
+WalletConnect is defined index-C6PFmiSL.js:3161:237867
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'force_disable_wallet_get_capabilities'. index-C6PFmiSL.js:2541:75535
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'soneium'. index-C6PFmiSL.js:2541:75535
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'solana'. index-C6PFmiSL.js:2541:75535
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'soneium'. index-C6PFmiSL.js:2541:75535
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'solana'. index-C6PFmiSL.js:2541:75535
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'soneium'. index-C6PFmiSL.js:2541:75535
+  WARN  [Statsig] useGateValue hook failed to find a valid StatsigClient for gate 'solana'. index-C6PFmiSL.js:2541:75535
+Partitioned cookie or storage access was provided to “https://id.porto.sh/dialog” because it is loaded in the third-party context and dynamic state partitioning is enabled.
+Storage.ts:45:5
+WARN 
+Object { context: {…} }
+ Invalid call to `updateScrollLock` before calling `initializeScrollWatcher` index-C6PFmiSL.js:30:34364
+Cookie warnings 2
+Ignoring unsupported entryTypes: layout-shift. index-C6PFmiSL.js:29:25686
+Ignoring unsupported entryTypes: longtask. index-C6PFmiSL.js:29:25844
+DEBUG 
+Object { context: {…} }
+ No embedded wallet connected index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ failed to parse and validate list response: https://tokens.coingecko.com/avalanche/all.json (https://tokens.coingecko.com/avalanche/all.json) Error: Token list failed validation: k is not a function
+    ze https://app.uniswap.org/assets/updater-CdHBod69.js:2
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ Failed to fetch list 
+Object { error: Error, listUrl: "https://tokens.coingecko.com/avalanche/all.json" }
+index-C6PFmiSL.js:30:34364
+DEBUG 
+Object { context: {…} }
+ interval list fetching error Error: No valid token list found at any URLs derived from https://tokens.coingecko.com/avalanche/all.json.
+    Oe https://app.uniswap.org/assets/updater-CdHBod69.js:2
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+WARN 
+Object { context: {…} }
+ Quote 404 
+Object { chainIdIn: 1, chainIdOut: 1, tradeType: "EXACT_OUTPUT", isBridging: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+WARN 
+Object { context: {…} }
+ Quote 404 
+Object { chainIdIn: 1, chainIdOut: 1, tradeType: "EXACT_OUTPUT", isBridging: false }
+index-C6PFmiSL.js:30:34364
+The resource at “https://app.uniswap.org/fonts/Basel-Grotesk-Book.woff2” preloaded with link preload was not used within a few seconds. Make sure all attributes of the preload tag are set correctly. swap
+The resource at “https://app.uniswap.org/fonts/Basel-Grotesk-Medium.woff2” preloaded with link preload was not used within a few seconds. Make sure all attributes of the preload tag are set correctly. swap
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+WARN 
+Object { context: {…} }
+ Quote 404 
+Object { chainIdIn: 1, chainIdOut: 1, tradeType: "EXACT_OUTPUT", isBridging: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+WARN 
+Object { context: {…} }
+ Quote 404 
+Object { chainIdIn: 1, chainIdOut: 1, tradeType: "EXACT_OUTPUT", isBridging: false }
+index-C6PFmiSL.js:30:34364
+INFO 
+Object { context: {…} }
+ Swap Quote Fetch 
+Object { chainId: 1, chainLabel: "Ethereum", isQuickRoute: false }
+index-C6PFmiSL.js:30:34364
+WARN 
+Object { context: {…} }
+ Quote 404 
+Object { chainIdIn: 1, chainIdOut: 1, tradeType: "EXACT_OUTPUT", isBridging: false }
+index-C6PFmiSL.js:30:34364

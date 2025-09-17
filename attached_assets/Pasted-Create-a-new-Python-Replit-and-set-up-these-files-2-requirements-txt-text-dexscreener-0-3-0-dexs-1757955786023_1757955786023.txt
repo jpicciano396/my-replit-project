@@ -1,0 +1,303 @@
+Create a new Python Replit and set up these files:
+2. requirements.txt
+
+text
+dexscreener==0.3.0
+dexscraper>=1.0.0
+requests>=2.28.0
+websockets>=10.0
+asyncio
+nest-asyncio
+rich
+
+3. main.py - Complete Implementation
+
+python
+import nest_asyncio
+import asyncio
+import time
+import requests
+from datetime import datetime
+from typing import Optional, Dict, Any
+
+# Apply nest_asyncio for Replit compatibility
+nest_asyncio.apply()
+
+try:
+    from dexscreener import DexscreenerClient
+    DEXSCREENER_AVAILABLE = True
+except ImportError:
+    DEXSCREENER_AVAILABLE = False
+    print("⚠️ dexscreener not available, using REST API fallback")
+
+try:
+    from dexscraper import DexScraper
+    DEXSCRAPER_AVAILABLE = True
+except ImportError:
+    DEXSCRAPER_AVAILABLE = False
+    print("⚠️ dexscraper not available, using basic streaming fallback")
+
+class DualDexScreenerResearch:
+    def __init__(self):
+        """Initialize both wrappers with fallbacks"""
+        
+        # Initialize streaming client (dexscraper)
+        if DEXSCRAPER_AVAILABLE:
+            try:
+                self.streaming_client = DexScraper(
+                    use_cloudflare_bypass=True,
+                    debug=True
+                )
+                print("✅ Advanced streaming client initialized")
+            except Exception as e:
+                print(f"❌ Streaming client failed: {e}")
+                self.streaming_client = None
+        else:
+            self.streaming_client = None
+            
+        # Initialize REST client (dexscreener)
+        if DEXSCREENER_AVAILABLE:
+            try:
+                self.rest_client = DexscreenerClient()
+                print("✅ REST API client initialized")
+            except Exception as e:
+                print(f"❌ REST client failed: {e}")
+                self.rest_client = None
+        else:
+            self.rest_client = None
+            
+        # Direct API fallback
+        self.api_base = "https://api.dexscreener.com"
+        self.last_request_time = 0
+        self.rate_limit_delay = 1.0  # 1 second between requests
+        
+    async def rate_limited_request(self, url: str) -> Optional[Dict[Any, Any]]:
+        """Make rate-limited API request"""
+        current_time = time.time()
+        time_since_last = current_time - self.last_request_time
+        
+        if time_since_last < self.rate_limit_delay:
+            await asyncio.sleep(self.rate_limit_delay - time_since_last)
+            
+        try:
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Research Bot)',
+                'Accept': 'application/json',
+            }
+            
+            response = requests.get(url, headers=headers, timeout=10)
+            self.last_request_time = time.time()
+            
+            if response.status_code == 200:
+                return response.json()
+            elif response.status_code == 429:
+                print("⚠️ Rate limited, waiting...")
+                await asyncio.sleep(5)
+                return None
+            else:
+                print(f"❌ API error: {response.status_code}")
+                return None
+                
+        except Exception as e:
+            print(f"❌ Request failed: {e}")
+            return None
+    
+    async def get_trending_tokens_direct(self, limit: int = 10) -> Optional[Dict]:
+        """Fallback method using direct API"""
+        print(f"📊 Fetching trending tokens (direct API, limit: {limit})")
+        
+        # Get trending pairs from multiple chains
+        chains = ["ethereum", "solana", "bsc", "polygon"]
+        all_pairs = []
+        
+        for chain in chains[:2]:  # Limit to 2 chains for rate limiting
+            url = f"{self.api_base}/latest/dex/search?q={chain}"
+            data = await self.rate_limited_request(url)
+            
+            if data and 'pairs' in data:
+                pairs = data['pairs'][:limit//2]  # Split limit between chains
+                all_pairs.extend(pairs)
+                print(f"  ✅ Got {len(pairs)} pairs from {chain}")
+            
+        return {"pairs": all_pairs[:limit]}
+    
+    async def test_rest_wrapper(self):
+        """Test nixonjoshua98/dexscreener wrapper"""
+        if not self.rest_client:
+            print("❌ REST wrapper not available")
+            return
+            
+        print("\n🔍 Testing REST API wrapper...")
+        
+        try:
+            # Test search functionality
+            search_results = self.rest_client.search_pairs("WBTC")
+            print(f"  ✅ Search results: {len(search_results['pairs']) if search_results else 0} pairs found")
+            
+            if search_results and search_results['pairs']:
+                pair = search_results['pairs'][0]
+                print(f"  📊 Example pair: {pair['baseToken']['symbol']}")
+                
+                # Test getting specific pair details
+                pair_details = self.rest_client.get_token_pair(
+                    pair['chainId'], 
+                    pair['pairAddress']
+                )
+                if pair_details:
+                    print(f"  ✅ Pair details retrieved successfully")
+                    
+        except Exception as e:
+            print(f"  ❌ REST wrapper error: {e}")
+    
+    async def test_streaming_wrapper(self):
+        """Test vincentkoc/dexscraper wrapper"""
+        if not self.streaming_client:
+            print("❌ Streaming wrapper not available")
+            return
+            
+        print("\n🌊 Testing streaming wrapper...")
+        
+        try:
+            # Test basic pair retrieval
+            pairs = await self.streaming_client.get_pairs(limit=5)
+            print(f"  ✅ Retrieved {len(pairs)} pairs via streaming client")
+            
+            for pair in pairs[:3]:  # Show first 3
+                symbol = getattr(pair.base_token, 'symbol', 'Unknown')
+                price = getattr(pair.price_data, 'usd', 0)
+                print(f"  📊 {symbol}: ${price}")
+                
+        except Exception as e:
+            print(f"  ❌ Streaming wrapper error: {e}")
+    
+    async def research_memecoin_detection(self):
+        """Main research function for memecoin detection"""
+        print("🔬 Starting DexScreener Wrapper Research")
+        print("=" * 50)
+        
+        # Test both wrappers
+        await self.test_rest_wrapper()
+        await self.test_streaming_wrapper()
+        
+        # Fallback to direct API if both fail
+        if not self.rest_client and not self.streaming_client:
+            print("\n🔄 Using direct API fallback...")
+            trending_data = await self.get_trending_tokens_direct()
+            
+            if trending_data and trending_data['pairs']:
+                print(f"✅ Direct API success: {len(trending_data['pairs'])} pairs")
+                
+                for pair in trending_data['pairs'][:5]:
+                    symbol = pair.get('baseToken', {}).get('symbol', 'Unknown')
+                    price = pair.get('priceUsd', 'N/A')
+                    change_24h = pair.get('priceChange', {}).get('h24', 0)
+                    
+                    if float(change_24h or 0) > 10:
+                        print(f"🚀 Trending: {symbol} - ${price} (+{change_24h}%)")
+        
+        print("\n📊 Research Summary:")
+        print(f"  REST Wrapper Available: {'✅' if self.rest_client else '❌'}")
+        print(f"  Streaming Wrapper Available: {'✅' if self.streaming_client else '❌'}")
+        print(f"  Direct API Fallback: ✅")
+        
+    async def live_monitoring_demo(self, duration_seconds: int = 30):
+        """Demo live monitoring for research"""
+        print(f"\n🔴 LIVE: Monitoring for {duration_seconds} seconds...")
+        
+        start_time = time.time()
+        
+        while time.time() - start_time < duration_seconds:
+            try:
+                # Try streaming first
+                if self.streaming_client:
+                    try:
+                        pairs = await self.streaming_client.get_pairs(limit=5)
+                        for pair in pairs:
+                            symbol = getattr(pair.base_token, 'symbol', 'Unknown')
+                            change = getattr(pair.price_data, 'change_24h', 0)
+                            if change and float(change) > 5:
+                                timestamp = datetime.now().strftime("%H:%M:%S")
+                                print(f"[{timestamp}] 📈 {symbol}: +{change}%")
+                    except Exception as e:
+                        print(f"Streaming error: {e}")
+                
+                # Fallback to direct API
+                else:
+                    trending_data = await self.get_trending_tokens_direct(5)
+                    if trending_data:
+                        timestamp = datetime.now().strftime("%H:%M:%S")
+                        print(f"[{timestamp}] 📊 Checked {len(trending_data.get('pairs', []))} pairs")
+                
+                await asyncio.sleep(5)  # Check every 5 seconds
+                
+            except KeyboardInterrupt:
+                print("\n⏹️ Monitoring stopped by user")
+                break
+            except Exception as e:
+                print(f"❌ Monitoring error: {e}")
+                await asyncio.sleep(2)
+
+async def main():
+    """Main research execution"""
+    researcher = DualDexScreenerResearch()
+    
+    # Run basic research tests
+    await researcher.research_memecoin_detection()
+    
+    # Uncomment for live demo (optional)
+    # await researcher.live_monitoring_demo(30)
+    
+    print("\n🎯 Research complete!")
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+4. Install Dependencies
+
+In Replit terminal, run:
+
+bash
+pip install dexscreener dexscraper requests nest-asyncio rich
+
+5. Run the Research
+
+Click Run in Replit, and you'll see:
+
+    Test results for both wrappers
+
+    Fallback to direct API if wrappers fail
+
+    Example memecoin detection logic
+
+    Live monitoring capabilities
+
+Key Research Features
+Wrapper Comparison
+
+    REST vs WebSocket performance testing
+
+    Rate limiting behavior analysis
+
+    Error handling comparison
+
+    Data format differences
+
+Memecoin Detection Logic
+
+    Price change filtering (>10% in 24h)
+
+    Multi-chain monitoring (Ethereum, Solana, BSC)
+
+    Real-time alerts for trending tokens
+
+    Fallback mechanisms when one wrapper fails
+
+Research Outputs
+
+    Success rates for each wrapper
+
+    Response time comparisons
+
+    Data accuracy validation
+
+    Blocking/rate limit behavior

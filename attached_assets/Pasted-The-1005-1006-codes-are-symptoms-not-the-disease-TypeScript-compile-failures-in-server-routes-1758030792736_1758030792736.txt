@@ -1,0 +1,109 @@
+The 1005/1006 codes are symptoms, not the disease:
+
+    TypeScript compile failures in server/routes.ts abort the module, so the WebSocket upgrade handler never runs.
+
+    Vite’s HMR socket then retries ∞, the browser sees dead sockets, and the UI “glitches.”
+
+    Because the module crashes at load-time, every reconnect attempt dies the moment it hits the bad file.
+
+Below is a safe “surgical-swap” that lets you wipe all 122 LSP errors at once, restore HTTP routes, and bring a rock-solid WebSocket online. Paste each file into Replit exactly as shown—nothing else needs to change.
+1 Create src/ws.ts – standalone, error-free WebSocket
+
+ts
+import http                     from "http";
+import { WebSocketServer }      from "ws";
+
+export function attachWS(server: http.Server) {
+  const wss = new WebSocketServer({ noServer: true });
+
+  /* — upgrade gate — */
+  server.on("upgrade", (req, sock, head) => {
+    if (req.url !== "/ws") return sock.destroy();          // only /ws
+    wss.handleUpgrade(req, sock, head, ws => {
+      wss.emit("connection", ws, req);
+    });
+  });
+
+  /* — connection logic — */
+  wss.on("connection", ws => {
+    ws.isAlive = true;
+    ws.on("pong", () => (ws.isAlive = true));
+    ws.on("message", m => console.log("WS ►", m.toString()));
+    ws.send("🟢  WebSocket ready");
+  });
+
+  /* — heartbeat — */
+  const iv = setInterval(() => {
+    wss.clients.forEach(c => {
+      if (!c.isAlive) return c.terminate();
+      c.isAlive = false;
+      c.ping();
+    });
+  }, 15_000);
+
+  wss.on("close", () => clearInterval(iv));
+}
+
+2 Replace src/routes.ts with a clean HTTP-only wrapper
+
+ts
+import express, { Request, Response, NextFunction } from "express";
+import type http                                   from "http";
+import { attachWS }                                from "./ws";
+
+const router = express.Router();
+
+/* sample JSON endpoint — extend as needed */
+router.post("/api/tokens", (req: Request, res: Response, next: NextFunction) => {
+  try {
+    // your logic here …
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/* main mount */
+export default function mount(app: express.Express, server: http.Server) {
+  app.use(express.json());
+  app.use(router);
+
+  app.use((_req, res) => res.status(404).json({ error: "Not found" }));
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  });
+
+  attachWS(server);                     // <- WebSocket now guaranteed to run
+}
+
+3 Minimal bootstrap (src/index.ts)
+
+ts
+import http    from "http";
+import express from "express";
+import mount   from "./routes";
+
+const app    = express();
+const server = http.createServer(app);
+
+mount(app, server);
+
+const PORT = process.env.PORT ?? 8080;
+server.listen(PORT, () =>
+  console.log(`HTTP  ➜  http://localhost:${PORT}\nWS    ➜  ws://localhost:${PORT}/ws`)
+);
+
+4 One-time cleanup & compile
+
+bash
+# Replit console
+npm i -D typescript @types/express @types/ws
+npx tsc --init --rootDir src --outDir build --esModuleInterop
+npx tsc --noEmit          # should report 0 errors
+
+Start with node src/index.ts (or ts-node-dev).
+Open the browser console → Network → WS.
+You’ll see a stable connection plus a Ping/Pong every 15 s—no more 1005/1006, no infinite Vite restarts, and your frontend stops glitching.
+
+You can now re-add the rest of your routes and business logic piece-by-piece; any new LSP mistake will surface immediately instead of killing the WebSocket in production.

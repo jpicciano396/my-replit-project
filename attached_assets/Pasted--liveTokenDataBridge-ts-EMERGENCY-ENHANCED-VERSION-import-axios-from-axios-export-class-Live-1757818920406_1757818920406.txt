@@ -1,0 +1,297 @@
+// liveTokenDataBridge.ts - EMERGENCY ENHANCED VERSION
+import axios from 'axios';
+
+export class LiveTokenDataBridge {
+  private trackedTokens = new Set<string>();
+  private tokenDataCache = new Map<string, any>();
+  private priceHistory = new Map<string, any[]>();
+  private pollerInterval: NodeJS.Timeout | null = null;
+  private backgroundPollerActive = false;
+  private errorCount = 0;
+  private circuitBreakerActive = false;
+  private lastGoodData = new Map<string, any>();
+
+  // CRITICAL: Reduced thresholds for faster data
+  private config = {
+    minSamplesForVolatility: 3, // Reduced from 10
+    backgroundPollerInterval: 10000, // 10 seconds
+    maxHistoryLength: 50,
+    circuitBreakerThreshold: 5,
+    apiTimeout: 5000
+  };
+
+  async startBackgroundPoller(): Promise<void> {
+    if (this.backgroundPollerActive) {
+      console.log('⚡ Background poller already running');
+      return;
+    }
+
+    this.backgroundPollerActive = true;
+    console.log('🚀 Starting EMERGENCY background poller (10s intervals)');
+
+    const pollTokens = async () => {
+      try {
+        if (this.circuitBreakerActive) {
+          console.log('🔴 Circuit breaker active - attempting recovery...');
+          await this.attemptRecovery();
+          return;
+        }
+
+        const tokens = Array.from(this.trackedTokens);
+        if (tokens.length === 0) return;
+
+        console.log(`📊 EMERGENCY POLL: Processing ${tokens.length} tokens...`);
+
+        // Process in smaller batches to avoid timeouts
+        const batchSize = 3;
+        for (let i = 0; i < tokens.length; i += batchSize) {
+          const batch = tokens.slice(i, i + batchSize);
+
+          await Promise.allSettled(batch.map(async (tokenAddress) => {
+            try {
+              const data = await this.fetchTokenDataWithFallback(tokenAddress);
+              if (data && this.isValidData(data)) {
+                this.addToHistory(tokenAddress, data);
+                await this.updateVolatilityData(tokenAddress);
+                this.errorCount = 0; // Reset on success
+                console.log(`✅ Updated ${tokenAddress.substring(0, 8)}: $${data.price?.toFixed(8) || 0} | Vol: ${data.volatility_1h?.toFixed(2) || 0}%`);
+              } else {
+                this.handleFailedFetch(tokenAddress);
+              }
+            } catch (error) {
+              console.warn(`⚠️ Failed to update ${tokenAddress.substring(0, 8)}: ${error.message}`);
+              this.handleFailedFetch(tokenAddress);
+            }
+          }));
+        }
+
+      } catch (error) {
+        console.error('❌ Background poller error:', error);
+        this.errorCount++;
+        if (this.errorCount >= this.config.circuitBreakerThreshold) {
+          this.activateCircuitBreaker();
+        }
+      }
+    };
+
+    // Start immediately
+    await pollTokens();
+
+    // Set interval
+    this.pollerInterval = setInterval(pollTokens, this.config.backgroundPollerInterval);
+  }
+
+  private async fetchTokenDataWithFallback(tokenAddress: string): Promise<any> {
+    // Try multiple data sources with aggressive fallbacks
+    const dataSources = [
+      () => this.fetchFromDexScreener(tokenAddress),
+      () => this.fetchFromBackupAPI(tokenAddress),
+      () => this.getLastGoodData(tokenAddress)
+    ];
+
+    for (const fetchMethod of dataSources) {
+      try {
+        const data = await fetchMethod();
+        if (data && this.isValidData(data)) {
+          this.lastGoodData.set(tokenAddress, data);
+          return data;
+        }
+      } catch (error) {
+        console.warn(`Data source failed for ${tokenAddress}: ${error.message}`);
+        continue;
+      }
+    }
+
+    return null;
+  }
+
+  private async fetchFromDexScreener(tokenAddress: string): Promise<any> {
+    try {
+      const url = `https://api.dexscreener.com/latest/dex/tokens/${tokenAddress}`;
+      
+      const response = await axios.get(url, {
+        timeout: this.config.apiTimeout,
+        headers: {
+          'User-Agent': 'TX-Sniper-Bot/1.0'
+        }
+      });
+
+      if (response.status !== 200 || !response.data) {
+        throw new Error(`Invalid response: ${response.status}`);
+      }
+
+      const pairs = response.data.pairs;
+      if (!pairs || pairs.length === 0) {
+        throw new Error('No pairs found');
+      }
+
+      // Get best pair by liquidity
+      const bestPair = pairs.reduce((best: any, current: any) => {
+        const currentLiq = parseFloat(current.liquidity?.usd || '0');
+        const bestLiq = parseFloat(best.liquidity?.usd || '0');
+        return currentLiq > bestLiq ? current : best;
+      });
+
+      return {
+        price: parseFloat(bestPair.priceUsd || '0'),
+        liquidity: parseFloat(bestPair.liquidity?.usd || '0'),
+        volume: parseFloat(bestPair.volume?.24h || '0'),
+        price_change_1h: parseFloat(bestPair.priceChange?.h1 || '0'),
+        price_change_24h: parseFloat(bestPair.priceChange?.h24 || '0'),
+        transactions_1h: (bestPair.txns?.h1?.buys || 0) + (bestPair.txns?.h1?.sells || 0),
+        timestamp: Date.now(),
+        source: 'dexscreener'
+      };
+
+    } catch (error) {
+      console.error(`DexScreener fetch failed for ${tokenAddress}: ${error.message}`);
+      throw error;
+    }
+  }
+
+  private async fetchFromBackupAPI(tokenAddress: string): Promise<any> {
+    // Implement backup API calls here (Moralis, Alchemy, etc.)
+    // For now, return null to fall through to last good data
+    return null;
+  }
+
+  private getLastGoodData(tokenAddress: string): any {
+    const lastGood = this.lastGoodData.get(tokenAddress);
+    if (lastGood) {
+      console.log(`📄 Using last good data for ${tokenAddress.substring(0, 8)}`);
+      return { ...lastGood, timestamp: Date.now(), source: 'cache' };
+    }
+    return null;
+  }
+
+  private isValidData(data: any): boolean {
+    return (
+      data &&
+      typeof data.price === 'number' &&
+      data.price > 0 &&
+      typeof data.liquidity === 'number' &&
+      data.liquidity > 0
+    );
+  }
+
+  private handleFailedFetch(tokenAddress: string): void {
+    this.errorCount++;
+    console.warn(`⚠️ Failed fetch for ${tokenAddress.substring(0, 8)} (errors: ${this.errorCount})`);
+  }
+
+  private activateCircuitBreaker(): void {
+    this.circuitBreakerActive = true;
+    console.error('🚨 CIRCUIT BREAKER ACTIVATED - Switching to degraded mode');
+    
+    // Set recovery timer
+    setTimeout(() => {
+      this.attemptRecovery();
+    }, 30000); // Try recovery in 30 seconds
+  }
+
+  private async attemptRecovery(): Promise<void> {
+    console.log('🔄 Attempting system recovery...');
+    this.errorCount = 0;
+    this.circuitBreakerActive = false;
+    console.log('✅ Circuit breaker reset - resuming normal operation');
+  }
+
+  addTokenToTracking(tokenAddress: string): void {
+    if (!this.trackedTokens.has(tokenAddress)) {
+      this.trackedTokens.add(tokenAddress);
+      this.priceHistory.set(tokenAddress, []);
+      console.log(`🎯 Added ${tokenAddress.substring(0, 8)} to tracking (${this.trackedTokens.size} total)`);
+      
+      // Immediate fetch for new tokens
+      this.fetchTokenDataWithFallback(tokenAddress).then(data => {
+        if (data) {
+          this.addToHistory(tokenAddress, data);
+          console.log(`⚡ Initial data loaded for ${tokenAddress.substring(0, 8)}`);
+        }
+      });
+    }
+  }
+
+  private addToHistory(tokenAddress: string, data: any): void {
+    const history = this.priceHistory.get(tokenAddress) || [];
+    history.push({
+      price: data.price,
+      timestamp: Date.now(),
+      liquidity: data.liquidity,
+      volume: data.volume
+    });
+
+    // Keep only recent history
+    if (history.length > this.config.maxHistoryLength) {
+      history.shift();
+    }
+
+    this.priceHistory.set(tokenAddress, history);
+    this.tokenDataCache.set(tokenAddress, data);
+  }
+
+  private async updateVolatilityData(tokenAddress: string): Promise<void> {
+    const history = this.priceHistory.get(tokenAddress) || [];
+    
+    if (history.length >= this.config.minSamplesForVolatility) {
+      const volatilityData = this.calculateVolatilityMetrics(history);
+      
+      const tokenData = this.tokenDataCache.get(tokenAddress) || {};
+      tokenData.volatility_1m = volatilityData.volatility_1m;
+      tokenData.volatility_5m = volatilityData.volatility_5m;
+      tokenData.volatility_1h = volatilityData.volatility_1h;
+      tokenData.volatility_trend = volatilityData.trend;
+      
+      this.tokenDataCache.set(tokenAddress, tokenData);
+      
+      if (volatilityData.volatility_1h > 0) {
+        console.log(`📈 Volatility: ${tokenAddress.substring(0, 8)}: ${volatilityData.volatility_1h.toFixed(2)}% (${volatilityData.trend})`);
+      }
+    } else {
+      console.log(`📊 ${tokenAddress.substring(0, 8)}: ${history.length}/${this.config.minSamplesForVolatility} samples`);
+    }
+  }
+
+  private calculateVolatilityMetrics(history: any[]): any {
+    const prices = history.map(h => h.price).filter(p => p > 0);
+    
+    if (prices.length < 2) {
+      return { volatility_1m: 0, volatility_5m: 0, volatility_1h: 0, trend: 'insufficient_data' };
+    }
+
+    // Calculate returns
+    const returns = [];
+    for (let i = 1; i < prices.length; i++) {
+      const ret = (prices[i] - prices[i-1]) / prices[i-1];
+      returns.push(ret);
+    }
+
+    if (returns.length === 0) {
+      return { volatility_1m: 0, volatility_5m: 0, volatility_1h: 0, trend: 'no_returns' };
+    }
+
+    // Calculate volatility
+    const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+    const variance = returns.reduce((acc, ret) => acc + Math.pow(ret - mean, 2), 0) / returns.length;
+    const volatility = Math.sqrt(variance) * 100;
+
+    // Determine trend
+    const priceChange = (prices[prices.length - 1] - prices[0]) / prices[0] * 100;
+    let trend = 'stable';
+    if (priceChange > 2) trend = 'increasing';
+    else if (priceChange < -2) trend = 'decreasing';
+
+    return {
+      volatility_1m: volatility,
+      volatility_5m: volatility,
+      volatility_1h: volatility,
+      trend: trend
+    };
+  }
+
+  async getEnhancedTokenData(tokenAddress: string, options?: any): Promise<any> {
+    return this.tokenDataCache.get(tokenAddress) || null;
+  }
+}
+
+export const liveTokenDataBridge = new LiveTokenDataBridge();

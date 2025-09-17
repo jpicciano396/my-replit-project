@@ -1,0 +1,140 @@
+Below is a production-ready pattern you can drop into TX Sniper to switch new-token monitoring back on without triggering the eth_getLogs rate-limit crashes.
+1. Key Design Changes
+
+    Dual Path Strategy
+
+        Live events: eth_subscribe over WebSocket (push, no polling).
+
+        Historical gap fill / recovery: incremental eth_getLogs in small, paginated ranges.
+
+    Smart Block-Range Pagination
+
+        Hard-cap every getLogs call to ≤500 blocks (fits all major RPC limits).
+
+        Cursor (lastScannedBlock) stored in Redis/Postgres so workers resume exactly where they left off.
+
+    Client-Side Rate-Limiter
+
+        Token-bucket at 20 calls/sec per RPC key (below provider limit).
+
+        Automatic exponential back-off on HTTP 429.
+
+    Auto-Disable Guard
+
+        If 3 consecutive rate-limit errors or timeouts occur, monitoring pauses for 60 s and sends PagerDuty/Sentry alert.
+
+2. Drop-In Code (TypeScript)
+
+ts
+// services/tokenLaunchMonitor.ts
+import Web3 from "web3";
+import Bottleneck from "bottleneck";
+import { enqueueNewPair } from "./pairQueue";
+
+const WS_URL   = process.env.RPC_WS as string;
+const HTTP_URL = process.env.RPC_HTTP as string;
+const FACTORY  = "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f";   // Uniswap V2
+const SIG      = Web3.utils.keccak256("PairCreated(address,address,address,uint256)");
+const STEP     = 500;           // blocks / paginated getLogs call
+const RATE     = 20;            // safe req/sec per key
+const web3WS   = new Web3(new Web3.providers.WebsocketProvider(WS_URL));
+const web3HTTP = new Web3(HTTP_URL);
+
+// ────────────────────────────────────────────────────────────
+// 1.  LIVE STREAM (push)
+// ────────────────────────────────────────────────────────────
+export function startLiveStream() {
+  web3WS.eth.subscribe("logs", { address: FACTORY, topics: [SIG] })
+    .on("data", handleLog)
+    .on("error", (e) => { console.error("WS stream error:", e.message); restartStream(); });
+}
+
+// ────────────────────────────────────────────────────────────
+// 2.  HISTORICAL / RECOVERY SCAN (pull – paginated)
+// ────────────────────────────────────────────────────────────
+const limiter = new Bottleneck({ minTime: 1_000 / RATE });
+let cursor = Number(process.env.PAIR_CURSOR || "0");
+
+export async function startBackfill() {
+  const latest = await web3HTTP.eth.getBlockNumber();
+  while (cursor < latest) {
+    const from = cursor + 1;
+    const to   = Math.min(from + STEP - 1, latest);
+
+    try {
+      const logs = await limiter.schedule(() =>
+        web3HTTP.eth.getPastLogs({ fromBlock: from, toBlock: to, address: FACTORY, topics: [SIG] })
+      );
+      logs.forEach(handleLog);
+      cursor = to;                           // advance cursor
+      process.env.PAIR_CURSOR = String(cursor);
+    } catch (e:any) {
+      console.error("getLogs failed:", e.message);
+      await sleep(60_000);                   // 1-min back-off
+    }
+  }
+}
+
+// ────────────────────────────────────────────────────────────
+// 3.  COMMON LOG HANDLER
+// ────────────────────────────────────────────────────────────
+function handleLog(log:any) {
+  try {
+    const { token0, token1, pair } = web3HTTP.eth.abi.decodeLog(
+      [
+        { type: "address", name: "token0", indexed: true },
+        { type: "address", name: "token1", indexed: true },
+        { type: "address", name: "pair"  , indexed: false },
+        { type: "uint256", name: "index" , indexed: false }
+      ],
+      log.data,
+      log.topics.slice(1)
+    );
+    enqueueNewPair({ token0, token1, pair, block: log.blockNumber });
+  } catch (e:any) {
+    console.warn("Decode error:", e.message);
+  }
+}
+
+// ────────────────────────────────────────────────────────────
+// 4.  HELPERS
+// ────────────────────────────────────────────────────────────
+function restartStream() {
+  setTimeout(startLiveStream, 10_000);
+}
+function sleep(ms:number) { return new Promise(r => setTimeout(r, ms)); }
+
+3. Integration Steps
+
+    Set flag
+
+text
+ENABLE_TOKEN_MONITORING=true
+
+Load service in your main bootstrap:
+
+    ts
+    if (process.env.ENABLE_TOKEN_MONITORING === "true") {
+      startLiveStream();
+      startBackfill();
+    }
+
+    Queue consumer (pairQueue) should insert the new pair into your existing batch-processor; reuse your 50-token chunks.
+
+    Monitoring & Alerting
+
+        Count 429/-32005 errors; trigger Slack/PagerDuty if >3 in 5 min.
+
+        Expose /metrics Prom-style counters: pair_events_total, rate_limit_hits_total, etc.
+
+4. Benefits
+
+    Zero polling bursts – live events arrive via WebSocket.
+
+    Rate-safe history replay – 500-block pages at ≤20 req/s.
+
+    Self-healing – automatic back-off and stream re-connect.
+
+    Operational insight – metrics and alerts if limits start biting.
+
+Flip the env flag, deploy this module, and TX Sniper will resume real-time discovery of brand-new token launches without reviving the crash loops that forced you to shut monitoring off.

@@ -1,0 +1,154 @@
+// Handle new token launches with proper broadcast return handling
+blockchainMonitor.on('token_launch', async (launchEvent: TokenLaunchEvent) => {
+  try {
+    console.log(`New token detected: ${launchEvent.tokenAddress} on ${launchEvent.network}`);
+    
+    // First check if this is a newly launched token (filter out established tokens)
+    let tokenInfo;
+    try {
+      tokenInfo = await tokenAnalyzer.getTokenInfo(launchEvent.tokenAddress, launchEvent.network);
+    } catch (error: any) {
+      if (error.message.includes('Skipping established token')) {
+        console.log(`Skipping established token: ${launchEvent.tokenAddress}`);
+        return; // Don't process established tokens
+      }
+      throw error; // Re-throw other errors
+    }
+    
+    // Get token metrics
+    const metrics = await blockchainMonitor.getTokenMetrics(
+      launchEvent.tokenAddress, 
+      launchEvent.network
+    );
+    
+    // Analyze the token
+    const analysis = await tokenAnalyzer.analyzeNewToken(launchEvent, metrics);
+    
+    const tokenName = tokenInfo.name;
+    const tokenSymbol = tokenInfo.symbol;
+    
+    // Create token record
+    const newToken = await storage.createToken({
+      address: launchEvent.tokenAddress,
+      name: tokenName,
+      symbol: tokenSymbol,
+      network: launchEvent.network,
+      dexAddress: launchEvent.pairAddress,
+      initialPrice: metrics.price,
+      currentPrice: metrics.price,
+      liquidityUSD: metrics.liquidityUSD,
+      marketCapUSD: metrics.marketCap || "0",
+      volume24hUSD: metrics.volume24h,
+      riskScore: analysis.security.riskScore,
+      potentialScore: analysis.potential.potentialScore,
+      holderCount: metrics.holderCount,
+      contractVerified: analysis.security.contractVerified,
+      isRugPull: analysis.security.hasRugPullIndicators,
+      priceChange24h: "0",
+      launchedAt: new Date(launchEvent.timestamp * 1000),
+      metadata: JSON.parse(JSON.stringify({
+        analysis: analysis,
+        launchEvent: launchEvent
+      }))
+    });
+
+    // Update scanner stats
+    const currentStats = await storage.getScannerStats();
+    if (currentStats) {
+      await storage.updateScannerStats({
+        tokensScanned: (currentStats.tokensScanned || 0) + 1,
+        profitableDetected: analysis.potential.potentialScore > 70 ? 
+          (currentStats.profitableDetected || 0) + 1 : (currentStats.profitableDetected || 0)
+      });
+    }
+
+    // Broadcast new token to connected clients with consistent channel name
+    const broadcastSuccess = broadcast({
+      type: 'new_token',
+      data: { ...newToken, isNew: true } as NewTokenData
+    });
+    
+    if (broadcastSuccess) {
+      console.log(`✅ Successfully broadcasted new token: ${newToken.symbol}`);
+    } else {
+      console.log(`⚠️ Failed to broadcast new token: ${newToken.symbol}`);
+    }
+
+    // Generate alerts based on analysis
+    let alertCreated = false;
+    
+    if (analysis.recommendation === 'strong_buy') {
+      const alert = await storage.createAlert({
+        tokenId: newToken.id,
+        type: 'high_potential',
+        severity: 'high',
+        title: 'High Potential Detected',
+        message: `${tokenName} showing strong potential with ${analysis.potential.potentialScore}% score`,
+        isRead: false
+      });
+      
+      const alertBroadcastSuccess = broadcast({
+        type: 'alert',
+        data: alert
+      });
+      
+      if (alertBroadcastSuccess) {
+        console.log(`✅ Successfully broadcasted high potential alert for: ${tokenName}`);
+      }
+      alertCreated = true;
+    }
+    
+    if (analysis.security.hasRugPullIndicators) {
+      const alert = await storage.createAlert({
+        tokenId: newToken.id,
+        type: 'security_warning',
+        severity: 'critical',
+        title: 'Security Warning',
+        message: `${tokenName} showing potential rug pull patterns`,
+        isRead: false
+      });
+      
+      const rugPullAlertSuccess = broadcast({
+        type: 'alert',
+        data: alert
+      });
+      
+      if (rugPullAlertSuccess) {
+        console.log(`✅ Successfully broadcasted rug pull warning for: ${tokenName}`);
+      }
+      alertCreated = true;
+    } else if (analysis.security.riskScore > 60) {
+      const alert = await storage.createAlert({
+        tokenId: newToken.id,
+        type: 'security_warning',
+        severity: 'medium',
+        title: 'Medium Risk Detected',
+        message: `${tokenName} has elevated risk score of ${analysis.security.riskScore}%`,
+        isRead: false
+      });
+      
+      const riskAlertSuccess = broadcast({
+        type: 'alert',
+        data: alert
+      });
+      
+      if (riskAlertSuccess) {
+        console.log(`✅ Successfully broadcasted risk alert for: ${tokenName}`);
+      }
+      alertCreated = true;
+    }
+
+    // Update alert stats if alert was created
+    if (alertCreated) {
+      const currentStats = await storage.getScannerStats();
+      if (currentStats) {
+        await storage.updateScannerStats({
+          alertsTriggered: (currentStats.alertsTriggered || 0) + 1
+        });
+      }
+    }
+
+  } catch (error) {
+    console.error('Error processing token launch:', error);
+  }
+});

@@ -1,0 +1,281 @@
+I made the situation worse with that complex solution. Let's fix this immediately with a simple, bulletproof approach.
+Quick Debug - Check What's Actually Running
+
+1. First, verify your server is running:
+
+bash
+# In Replit console
+curl http://localhost:8080/api/test
+
+2. Check if ANY WebSocket endpoint responds:
+
+bash
+# Test basic connectivity
+curl -i -N -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: test" http://localhost:8080/ws
+
+Emergency Fix - Replace Everything with This Simple Working Solution
+
+1. Replace your entire server/index.ts with this minimal version:
+
+ts
+import express from 'express';
+import http from 'http';
+import { WebSocketServer } from 'ws';
+
+const app = express();
+const server = http.createServer(app);
+
+// Basic middleware
+app.use(express.json());
+
+// Test endpoint
+app.get('/api/test', (req, res) => {
+  res.json({ status: 'ok', timestamp: Date.now() });
+});
+
+// Simple WebSocket server
+const wss = new WebSocketServer({ 
+  server,
+  path: '/ws'
+});
+
+console.log('🚀 Starting WebSocket server...');
+
+wss.on('connection', (ws, req) => {
+  const url = new URL(req.url || '/ws', 'http://localhost');
+  const channel = url.searchParams.get('ch') || 'default';
+  
+  console.log(`✅ Client connected to: ${channel}`);
+  
+  // Send immediate test data
+  ws.send(JSON.stringify({
+    type: 'connected',
+    channel: channel,
+    data: getTestData(channel),
+    timestamp: Date.now()
+  }));
+
+  // Handle messages
+  ws.on('message', (data) => {
+    console.log(`📨 Message from ${channel}:`, data.toString());
+  });
+
+  ws.on('close', () => {
+    console.log(`❌ Disconnected: ${channel}`);
+  });
+
+  ws.on('error', (err) => {
+    console.error(`💥 WebSocket error:`, err);
+  });
+});
+
+function getTestData(channel: string) {
+  switch (channel) {
+    case 'analytics':
+      return {
+        totals: { tvlUsd: 125000, tx24h: 2500 },
+        pairs: [
+          { symbol: 'ETH/USDT', vol24hUsd: 75000 },
+          { symbol: 'BTC/USDT', vol24hUsd: 150000 }
+        ]
+      };
+    case 'security':
+      return {
+        alerts: [{
+          id: 'test_1',
+          level: 'info',
+          msg: '🔍 System monitoring active'
+        }]
+      };
+    case 'autotrade':
+      return {
+        pnl: 1250.50,
+        openPositions: 3,
+        status: 'active'
+      };
+    default:
+      return { status: 'connected' };
+  }
+}
+
+// Send test data every 10 seconds
+setInterval(() => {
+  wss.clients.forEach(client => {
+    if (client.readyState === 1) {
+      try {
+        client.send(JSON.stringify({
+          type: 'update',
+          data: { timestamp: Date.now(), message: 'Test update' }
+        }));
+      } catch (err) {
+        console.error('Send error:', err);
+      }
+    }
+  });
+}, 10000);
+
+const PORT = process.env.PORT || 8080;
+server.listen(PORT, () => {
+  console.log(`🚀 Server running on http://localhost:${PORT}`);
+  console.log(`🔌 WebSocket ready at ws://localhost:${PORT}/ws`);
+});
+
+2. Create a dead-simple WebSocket hook (src/hooks/useSimpleWebSocket.ts):
+
+tsx
+import { useEffect, useRef, useState } from 'react';
+
+export function useSimpleWebSocket<T>(channel: string, defaultData: T) {
+  const wsRef = useRef<WebSocket | null>(null);
+  const [data, setData] = useState<T>(defaultData);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    const wsUrl = `ws://localhost:8080/ws?ch=${channel}`;
+    console.log(`🔌 Connecting to: ${wsUrl}`);
+    
+    try {
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        console.log(`✅ ${channel} connected`);
+        setConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          console.log(`📨 ${channel} received:`, message);
+          if (message.data) {
+            setData(message.data);
+          }
+        } catch (err) {
+          console.log(`Parse error on ${channel}:`, err);
+        }
+      };
+
+      ws.onclose = (event) => {
+        console.log(`❌ ${channel} disconnected (${event.code})`);
+        setConnected(false);
+      };
+
+      ws.onerror = (error) => {
+        console.error(`💥 ${channel} error:`, error);
+        setConnected(false);
+      };
+
+    } catch (error) {
+      console.error(`Failed to connect to ${channel}:`, error);
+    }
+
+    return () => {
+      if (wsRef.current) {
+        wsRef.current.close();
+      }
+    };
+  }, [channel]);
+
+  return { data, connected };
+}
+
+3. Update ONE page to test (Analytics):
+
+tsx
+// src/pages/AnalyticsPage.tsx
+import React from 'react';
+import { useSimpleWebSocket } from '../hooks/useSimpleWebSocket';
+
+interface AnalyticsData {
+  totals: { tvlUsd: number; tx24h: number };
+  pairs: Array<{ symbol: string; vol24hUsd: number }>;
+}
+
+export default function AnalyticsPage() {
+  const { data, connected } = useSimpleWebSocket<AnalyticsData>('analytics', {
+    totals: { tvlUsd: 0, tx24h: 0 },
+    pairs: []
+  });
+
+  return (
+    <div className="p-6">
+      <div className="flex items-center gap-2 mb-4">
+        <h1 className="text-xl font-bold">Analytics</h1>
+        <div className={`w-4 h-4 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500'}`}></div>
+        <span className={connected ? 'text-green-400' : 'text-red-400'}>
+          {connected ? 'Connected' : 'Disconnected'}
+        </span>
+      </div>
+
+      <div className="bg-gray-800 p-4 rounded mb-4">
+        <h3>Connection Status</h3>
+        <p>Status: {connected ? '✅ Connected' : '❌ Disconnected'}</p>
+        <p>TVL: ${data.totals?.tvlUsd?.toLocaleString() || '0'}</p>
+        <p>Transactions: {data.totals?.tx24h?.toLocaleString() || '0'}</p>
+      </div>
+
+      {data.pairs?.map((pair, idx) => (
+        <div key={idx} className="bg-gray-800 p-2 rounded mb-2">
+          {pair.symbol}: ${pair.vol24hUsd?.toLocaleString()}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+Test Steps:
+
+1. Restart your server:
+
+bash
+# In Replit console - stop current process and run:
+node server/index.ts
+
+2. Check browser console - you should see:
+
+    🔌 Connecting to: ws://localhost:8080/ws?ch=analytics
+
+    ✅ analytics connected
+
+    📨 analytics received: {data: {...}}
+
+3. Check server console - you should see:
+
+    ✅ Client connected to: analytics
+
+    Regular update messages every 10 seconds
+
+If this simple version doesn't work, the issue is at the network/server level, not your code. In that case:
+
+Emergency Fallback - HTTP Polling:
+
+tsx
+// src/hooks/usePolling.ts
+import { useEffect, useState } from 'react';
+
+export function usePolling<T>(endpoint: string, defaultData: T) {
+  const [data, setData] = useState<T>(defaultData);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/${endpoint}`);
+        const result = await response.json();
+        setData(result);
+        setConnected(true);
+      } catch (error) {
+        console.error(`Polling error:`, error);
+        setConnected(false);
+      }
+    };
+
+    poll(); // Initial call
+    const interval = setInterval(poll, 3000); // Poll every 3 seconds
+    return () => clearInterval(interval);
+  }, [endpoint]);
+
+  return { data, connected };
+}
+
+This minimal approach eliminates all complexity and should get at least one page connected. Once we see that working, we can identify why the others aren't connecting and fix them one by one.

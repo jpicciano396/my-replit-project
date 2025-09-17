@@ -1,0 +1,603 @@
+import asyncio
+import time
+import numpy as np
+from collections import defaultdict, deque
+from datetime import datetime, timedelta
+import requests
+import sqlite3
+from typing import Dict, List, Tuple, Optional
+
+class ActiveMemecoinFilter:
+    def __init__(self):
+        self.active_tokens = {}
+        self.dead_tokens = set()
+        self.activity_cache = defaultdict(lambda: deque(maxlen=100))
+        
+        # Aggressive filtering thresholds for ACTIVE memecoins only
+        self.activity_thresholds = {
+            'min_age_hours': 0.5,        # Must be newer than 30 minutes
+            'max_age_hours': 72,         # Must be younger than 3 days
+            'min_volume_1h': 10000,      # $10K minimum hourly volume
+            'min_transactions_1h': 50,    # 50+ transactions per hour
+            'min_holders_active': 100,    # 100+ active holders
+            'min_price_change_1h': 5,     # 5%+ price movement in last hour
+            'min_liquidity_active': 50000, # $50K+ active liquidity
+            'max_inactivity_minutes': 10  # Remove if no activity for 10 minutes
+        }
+        
+        # Dead token detection criteria
+        self.dead_token_indicators = {
+            'zero_volume_duration': 1800,     # 30 minutes of zero volume
+            'zero_transactions_duration': 900, # 15 minutes of no transactions
+            'liquidity_drain_threshold': 0.9,  # 90%+ liquidity removed
+            'price_crash_threshold': 0.95,     # 95%+ price drop
+            'holder_exodus_threshold': 0.8     # 80%+ holders left
+        }
+        
+        print("🎯 Active Memecoin Filter initialized - ZERO TOLERANCE for dead tokens!")
+
+    async def scan_for_active_memecoins(self) -> List[str]:
+        """Aggressively scan for ONLY active new memecoins"""
+        try:
+            print("🔍 Scanning for ACTIVE memecoins only...")
+            
+            # Get latest token launches from multiple sources
+            new_launches = await self.get_fresh_launches()
+            
+            # Apply aggressive filtering
+            active_tokens = []
+            
+            for token_address in new_launches:
+                if await self.is_genuinely_active(token_address):
+                    active_tokens.append(token_address)
+                    print(f"✅ ACTIVE: {token_address}")
+                else:
+                    print(f"❌ FILTERED: {token_address} (inactive/dead)")
+            
+            # Remove any dead tokens from existing tracking
+            await self.purge_dead_tokens()
+            
+            print(f"🎯 Found {len(active_tokens)} ACTIVE memecoins")
+            return active_tokens
+            
+        except Exception as e:
+            print(f"Error scanning for active memecoins: {e}")
+            return []
+
+    async def get_fresh_launches(self) -> List[str]:
+        """Get only the freshest token launches from multiple sources"""
+        fresh_tokens = []
+        
+        try:
+            # Source 1: DexScreener latest tokens (last 30 minutes)
+            dex_tokens = await self.get_dexscreener_fresh_tokens()
+            fresh_tokens.extend(dex_tokens)
+            
+            # Source 2: PumpFun recent launches
+            pump_tokens = await self.get_pumpfun_recent()
+            fresh_tokens.extend(pump_tokens)
+            
+            # Source 3: Blockchain scanning for new pair creation
+            chain_tokens = await self.scan_new_pairs_creation()
+            fresh_tokens.extend(chain_tokens)
+            
+            # Remove duplicates
+            unique_tokens = list(set(fresh_tokens))
+            
+            print(f"📡 Fetched {len(unique_tokens)} fresh token candidates")
+            return unique_tokens
+            
+        except Exception as e:
+            print(f"Error getting fresh launches: {e}")
+            return []
+
+    async def get_dexscreener_fresh_tokens(self) -> List[str]:
+        """Get ultra-fresh tokens from DexScreener (last 30 minutes only)"""
+        try:
+            # Get token profiles from last 30 minutes
+            url = "https://api.dexscreener.com/token-profiles/latest/v1"
+            response = requests.get(url, timeout=5)
+            
+            if response.status_code == 200:
+                data = response.json()
+                fresh_tokens = []
+                current_time = time.time()
+                
+                for token in data:
+                    # Only tokens from last 30 minutes
+                    token_age = current_time - token.get('createdAt', 0) / 1000
+                    if token_age < 1800:  # 30 minutes
+                        fresh_tokens.append(token.get('tokenAddress', '').lower())
+                
+                print(f"🎯 DexScreener: {len(fresh_tokens)} fresh tokens")
+                return fresh_tokens
+            
+            return []
+            
+        except Exception as e:
+            print(f"Error fetching DexScreener fresh tokens: {e}")
+            return []
+
+    async def get_pumpfun_recent(self) -> List[str]:
+        """Get recent launches from PumpFun"""
+        try:
+            # This would integrate with PumpFun API if available
+            # For now, return empty list
+            return []
+        except Exception:
+            return []
+
+    async def scan_new_pairs_creation(self) -> List[str]:
+        """Scan blockchain for new pair creation events"""
+        try:
+            # This would scan for PairCreated events on Uniswap/PancakeSwap
+            # For now, return empty list
+            return []
+        except Exception:
+            return []
+
+    async def is_genuinely_active(self, token_address: str) -> bool:
+        """Comprehensive activity check - NO MERCY for inactive tokens"""
+        try:
+            # Get comprehensive token data
+            token_data = await self.get_comprehensive_token_data(token_address)
+            
+            if not token_data:
+                return False
+            
+            # Check 1: Age filter (must be fresh but not TOO fresh)
+            age_hours = token_data.get('age_hours', 0)
+            if (age_hours < self.activity_thresholds['min_age_hours'] or 
+                age_hours > self.activity_thresholds['max_age_hours']):
+                print(f"❌ Age filter failed: {age_hours:.1f}h")
+                return False
+            
+            # Check 2: Volume activity (must have significant recent volume)
+            volume_1h = token_data.get('volume_1h', 0)
+            if volume_1h < self.activity_thresholds['min_volume_1h']:
+                print(f"❌ Volume filter failed: ${volume_1h:.0f}")
+                return False
+            
+            # Check 3: Transaction frequency
+            transactions_1h = token_data.get('transactions_1h', 0)
+            if transactions_1h < self.activity_thresholds['min_transactions_1h']:
+                print(f"❌ Transaction filter failed: {transactions_1h}")
+                return False
+            
+            # Check 4: Price momentum (must be moving)
+            price_change_1h = abs(token_data.get('price_change_1h', 0))
+            if price_change_1h < self.activity_thresholds['min_price_change_1h']:
+                print(f"❌ Momentum filter failed: {price_change_1h:.1f}%")
+                return False
+            
+            # Check 5: Liquidity health
+            liquidity = token_data.get('liquidity', 0)
+            if liquidity < self.activity_thresholds['min_liquidity_active']:
+                print(f"❌ Liquidity filter failed: ${liquidity:.0f}")
+                return False
+            
+            # Check 6: Holder activity
+            active_holders = token_data.get('active_holders', 0)
+            if active_holders < self.activity_thresholds['min_holders_active']:
+                print(f"❌ Holder filter failed: {active_holders}")
+                return False
+            
+            # Check 7: Recent activity (must have activity in last 10 minutes)
+            last_activity = token_data.get('last_activity_minutes', 999)
+            if last_activity > self.activity_thresholds['max_inactivity_minutes']:
+                print(f"❌ Recent activity filter failed: {last_activity}m ago")
+                return False
+            
+            # Check 8: Not in dead token list
+            if token_address.lower() in self.dead_tokens:
+                print(f"❌ Previously marked as dead")
+                return False
+            
+            # All checks passed - this is genuinely active!
+            activity_score = self.calculate_activity_score(token_data)
+            print(f"✅ ACTIVE TOKEN: {token_address} (Score: {activity_score:.1f})")
+            
+            # Cache the active token data
+            self.active_tokens[token_address] = {
+                'data': token_data,
+                'activity_score': activity_score,
+                'last_checked': time.time(),
+                'consecutive_active_checks': self.active_tokens.get(token_address, {}).get('consecutive_active_checks', 0) + 1
+            }
+            
+            return True
+            
+        except Exception as e:
+            print(f"Error checking activity for {token_address}: {e}")
+            return False
+
+    async def get_comprehensive_token_data(self, token_address: str) -> Optional[Dict]:
+        """Get comprehensive real-time token data"""
+        try:
+            # Get data from DexScreener
+            url = f"https://api.dexscreener.com/latest/dex/tokens/{token_address}"
+            response = requests.get(url, timeout=5)
+            
+            if response.status_code != 200:
+                return None
+            
+            data = response.json()
+            pairs = data.get('pairs', [])
+            
+            if not pairs:
+                return None
+            
+            # Get the most active pair
+            main_pair = max(pairs, key=lambda x: float(x.get('volume', {}).get('h1', 0) or 0))
+            
+            # Calculate token age
+            pair_created_at = main_pair.get('pairCreatedAt', 0)
+            if pair_created_at:
+                age_hours = (time.time() * 1000 - pair_created_at) / (1000 * 3600)
+            else:
+                age_hours = 999  # Unknown age = very old
+            
+            # Extract comprehensive metrics
+            token_data = {
+                'address': token_address,
+                'symbol': main_pair.get('baseToken', {}).get('symbol', 'UNKNOWN'),
+                'price_usd': float(main_pair.get('priceUsd', 0) or 0),
+                'age_hours': age_hours,
+                
+                # Volume metrics
+                'volume_1h': float(main_pair.get('volume', {}).get('h1', 0) or 0),
+                'volume_24h': float(main_pair.get('volume', {}).get('h24', 0) or 0),
+                
+                # Price change metrics
+                'price_change_1h': float(main_pair.get('priceChange', {}).get('h1', 0) or 0),
+                'price_change_24h': float(main_pair.get('priceChange', {}).get('h24', 0) or 0),
+                
+                # Liquidity metrics
+                'liquidity': float(main_pair.get('liquidity', {}).get('usd', 0) or 0),
+                'market_cap': float(main_pair.get('marketCap', 0) or 0),
+                
+                # Transaction metrics
+                'transactions_1h': (main_pair.get('txns', {}).get('h1', {}).get('buys', 0) or 0) + 
+                                  (main_pair.get('txns', {}).get('h1', {}).get('sells', 0) or 0),
+                'transactions_24h': (main_pair.get('txns', {}).get('h24', {}).get('buys', 0) or 0) + 
+                                   (main_pair.get('txns', {}).get('h24', {}).get('sells', 0) or 0),
+                
+                # Additional metrics
+                'dex': main_pair.get('dexId', 'unknown'),
+                'chain': main_pair.get('chainId', 'unknown')
+            }
+            
+            # Calculate derived metrics
+            token_data['active_holders'] = self.estimate_active_holders(token_data)
+            token_data['last_activity_minutes'] = self.estimate_last_activity(token_data)
+            token_data['momentum_score'] = self.calculate_momentum_score(token_data)
+            
+            return token_data
+            
+        except Exception as e:
+            print(f"Error getting token data for {token_address}: {e}")
+            return None
+
+    def estimate_active_holders(self, token_data: Dict) -> int:
+        """Estimate active holders based on transaction patterns"""
+        try:
+            # Simple estimation based on transaction volume
+            transactions_1h = token_data.get('transactions_1h', 0)
+            volume_1h = token_data.get('volume_1h', 0)
+            
+            if transactions_1h == 0:
+                return 0
+            
+            # Estimate unique traders based on avg transaction size
+            avg_tx_size = volume_1h / transactions_1h if transactions_1h > 0 else 0
+            
+            # Estimate active holders (rough heuristic)
+            if avg_tx_size > 5000:  # Large transactions
+                estimated_holders = transactions_1h * 0.3  # Fewer unique traders
+            elif avg_tx_size > 1000:  # Medium transactions
+                estimated_holders = transactions_1h * 0.5
+            else:  # Small transactions
+                estimated_holders = transactions_1h * 0.7  # More unique traders
+            
+            return int(estimated_holders)
+            
+        except Exception:
+            return 0
+
+    def estimate_last_activity(self, token_data: Dict) -> float:
+        """Estimate minutes since last activity"""
+        try:
+            # If we have recent volume and transactions, assume recent activity
+            volume_1h = token_data.get('volume_1h', 0)
+            transactions_1h = token_data.get('transactions_1h', 0)
+            
+            if volume_1h > 1000 and transactions_1h > 10:
+                return 1.0  # Assume activity within last minute
+            elif volume_1h > 100 and transactions_1h > 1:
+                return 5.0  # Assume activity within last 5 minutes
+            else:
+                return 60.0  # Assume old activity
+                
+        except Exception:
+            return 999.0
+
+    def calculate_activity_score(self, token_data: Dict) -> float:
+        """Calculate comprehensive activity score (0-100)"""
+        try:
+            score = 0.0
+            
+            # Volume component (0-30 points)
+            volume_1h = token_data.get('volume_1h', 0)
+            if volume_1h > 100000:  # $100K+
+                score += 30
+            elif volume_1h > 50000:  # $50K+
+                score += 25
+            elif volume_1h > 20000:  # $20K+
+                score += 20
+            elif volume_1h > 10000:  # $10K+
+                score += 15
+            
+            # Transaction frequency component (0-25 points)
+            transactions_1h = token_data.get('transactions_1h', 0)
+            if transactions_1h > 200:
+                score += 25
+            elif transactions_1h > 100:
+                score += 20
+            elif transactions_1h > 50:
+                score += 15
+            
+            # Price momentum component (0-20 points)
+            momentum_score = token_data.get('momentum_score', 0)
+            score += min(20, momentum_score)
+            
+            # Liquidity health component (0-15 points)
+            liquidity = token_data.get('liquidity', 0)
+            if liquidity > 500000:  # $500K+
+                score += 15
+            elif liquidity > 100000:  # $100K+
+                score += 12
+            elif liquidity > 50000:  # $50K+
+                score += 8
+            
+            # Age bonus (0-10 points) - sweet spot is 2-24 hours
+            age_hours = token_data.get('age_hours', 0)
+            if 2 <= age_hours <= 24:
+                score += 10
+            elif 1 <= age_hours <= 48:
+                score += 5
+            
+            return min(100, score)
+            
+        except Exception:
+            return 0.0
+
+    def calculate_momentum_score(self, token_data: Dict) -> float:
+        """Calculate price/volume momentum score"""
+        try:
+            price_change_1h = abs(token_data.get('price_change_1h', 0))
+            volume_1h = token_data.get('volume_1h', 0)
+            transactions_1h = token_data.get('transactions_1h', 0)
+            
+            # Momentum based on price movement and volume
+            momentum = 0.0
+            
+            # Price momentum
+            if price_change_1h > 20:
+                momentum += 8
+            elif price_change_1h > 10:
+                momentum += 6
+            elif price_change_1h > 5:
+                momentum += 4
+            
+            # Volume momentum
+            if volume_1h > 50000:
+                momentum += 6
+            elif volume_1h > 20000:
+                momentum += 4
+            elif volume_1h > 10000:
+                momentum += 2
+            
+            # Transaction momentum
+            if transactions_1h > 100:
+                momentum += 6
+            elif transactions_1h > 50:
+                momentum += 4
+            
+            return momentum
+            
+        except Exception:
+            return 0.0
+
+    async def purge_dead_tokens(self):
+        """Aggressively remove dead/inactive tokens from tracking"""
+        try:
+            dead_count = 0
+            tokens_to_remove = []
+            
+            for token_address in list(self.active_tokens.keys()):
+                if await self.is_token_dead(token_address):
+                    tokens_to_remove.append(token_address)
+                    self.dead_tokens.add(token_address.lower())
+                    dead_count += 1
+            
+            # Remove dead tokens
+            for token_address in tokens_to_remove:
+                del self.active_tokens[token_address]
+                print(f"💀 REMOVED DEAD TOKEN: {token_address}")
+            
+            if dead_count > 0:
+                print(f"🧹 Purged {dead_count} dead tokens from tracking")
+                
+        except Exception as e:
+            print(f"Error purging dead tokens: {e}")
+
+    async def is_token_dead(self, token_address: str) -> bool:
+        """Check if token is dead and should be removed"""
+        try:
+            # Get fresh token data
+            token_data = await self.get_comprehensive_token_data(token_address)
+            
+            if not token_data:
+                return True  # No data = dead
+            
+            # Check dead token indicators
+            volume_1h = token_data.get('volume_1h', 0)
+            transactions_1h = token_data.get('transactions_1h', 0)
+            liquidity = token_data.get('liquidity', 0)
+            price_change_1h = abs(token_data.get('price_change_1h', 0))
+            
+            # Dead if no volume for extended period
+            if volume_1h == 0 and transactions_1h == 0:
+                return True
+            
+            # Dead if liquidity completely drained
+            if liquidity < 1000:  # Less than $1K liquidity
+                return True
+            
+            # Dead if no price movement and very low activity
+            if price_change_1h < 1 and volume_1h < 1000 and transactions_1h < 5:
+                return True
+            
+            return False
+            
+        except Exception:
+            return True  # Error = assume dead
+
+    async def continuous_active_monitoring(self):
+        """Continuously monitor for active memecoins and remove dead ones"""
+        print("🔄 Starting continuous active monitoring")
+        
+        while True:
+            try:
+                # Scan for new active memecoins every 30 seconds
+                new_active_tokens = await self.scan_for_active_memecoins()
+                
+                # Update active token list
+                for token in new_active_tokens:
+                    if token not in self.active_tokens:
+                        print(f"🆕 NEW ACTIVE TOKEN FOUND: {token}")
+                
+                # Purge dead tokens every cycle
+                await self.purge_dead_tokens()
+                
+                # Print current status
+                active_count = len(self.active_tokens)
+                dead_count = len(self.dead_tokens)
+                print(f"📊 ACTIVE: {active_count} | DEAD: {dead_count}")
+                
+                # List current active tokens
+                if active_count > 0:
+                    print("🎯 CURRENTLY ACTIVE TOKENS:")
+                    for addr, data in list(self.active_tokens.items())[:5]:  # Show top 5
+                        score = data.get('activity_score', 0)
+                        symbol = data.get('data', {}).get('symbol', 'UNKNOWN')
+                        print(f"   {symbol} ({addr[:8]}...) - Score: {score:.1f}")
+                
+                await asyncio.sleep(30)  # Check every 30 seconds
+                
+            except Exception as e:
+                print(f"Error in continuous monitoring: {e}")
+                await asyncio.sleep(60)
+
+    def get_active_token_addresses(self) -> List[str]:
+        """Get list of currently active token addresses"""
+        return list(self.active_tokens.keys())
+
+    def get_activity_scores(self) -> Dict[str, float]:
+        """Get activity scores for all active tokens"""
+        return {
+            addr: data.get('activity_score', 0) 
+            for addr, data in self.active_tokens.items()
+        }
+
+# Integration with TX Sniper HFT System
+class TXSniperActiveMemecoinIntegration:
+    def __init__(self, hft_system):
+        self.hft_system = hft_system
+        self.active_filter = ActiveMemecoinFilter()
+        self.last_active_tokens = set()
+
+    async def start_active_memecoin_tracking(self):
+        """Start tracking only genuinely active memecoins"""
+        print("🚀 TX Sniper Active Memecoin Tracking STARTED")
+        
+        # Start the active monitoring
+        monitor_task = asyncio.create_task(self.active_filter.continuous_active_monitoring())
+        
+        # Start the integration bridge
+        bridge_task = asyncio.create_task(self.active_token_bridge())
+        
+        await asyncio.gather(monitor_task, bridge_task)
+
+    async def active_token_bridge(self):
+        """Bridge active tokens to HFT system"""
+        while True:
+            try:
+                # Get currently active tokens
+                current_active = set(self.active_filter.get_active_token_addresses())
+                
+                # Check for changes
+                if current_active != self.last_active_tokens:
+                    # Remove dead/inactive tokens from HFT tracking
+                    removed_tokens = self.last_active_tokens - current_active
+                    for token in removed_tokens:
+                        await self.remove_from_hft_tracking(token)
+                        print(f"🗑️ REMOVED FROM HFT: {token}")
+                    
+                    # Add new active tokens to HFT tracking
+                    new_tokens = current_active - self.last_active_tokens
+                    for token in new_tokens:
+                        await self.add_to_hft_tracking(token)
+                        print(f"➕ ADDED TO HFT: {token}")
+                    
+                    self.last_active_tokens = current_active
+                    
+                    print(f"🎯 HFT NOW TRACKING {len(current_active)} ACTIVE TOKENS")
+                
+                await asyncio.sleep(10)  # Check every 10 seconds
+                
+            except Exception as e:
+                print(f"Error in active token bridge: {e}")
+                await asyncio.sleep(30)
+
+    async def add_to_hft_tracking(self, token_address: str):
+        """Add active token to HFT system tracking"""
+        try:
+            # Add to HFT system's active token list
+            self.hft_system.active_tokens.add(token_address)
+            
+            # Initialize any necessary tracking data structures
+            if hasattr(self.hft_system, 'pattern_scanner'):
+                # Initialize pattern tracking for this token
+                pass
+                
+        except Exception as e:
+            print(f"Error adding {token_address} to HFT tracking: {e}")
+
+    async def remove_from_hft_tracking(self, token_address: str):
+        """Remove inactive/dead token from HFT system"""
+        try:
+            # Remove from HFT system's active token list
+            self.hft_system.active_tokens.discard(token_address)
+            
+            # Clean up any tracking data
+            if hasattr(self.hft_system, 'pattern_scanner'):
+                # Clean up pattern data for this token
+                if token_address in self.hft_system.pattern_scanner.price_history:
+                    del self.hft_system.pattern_scanner.price_history[token_address]
+                    
+        except Exception as e:
+            print(f"Error removing {token_address} from HFT tracking: {e}")
+
+# Usage Example
+async def main():
+    print("🎯 TX Sniper Active Memecoin Filter - NO MORE DEAD TOKENS!")
+    
+    # Initialize the active filter
+    active_filter = ActiveMemecoinFilter()
+    
+    # Start continuous monitoring
+    await active_filter.continuous_active_monitoring()
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,309 @@
+You're absolutely right! 🎯 Fresh tokens under 5 minutes old are EXACTLY what we want - those are the prime targets for early entry! Here's the corrected filter that prioritizes the freshest possible launches:
+🚀 Corrected Fresh Launch Filter - Prioritize Ultra-Fresh Tokens
+Updated NewLaunchTimeFilter
+
+typescript
+// server/utils/NewLaunchTimeFilter.ts
+export class NewLaunchTimeFilter {
+  private static readonly MAX_AGE_HOURS = 48; // Only tokens younger than 48 hours
+  private static readonly MIN_AGE_MINUTES = 0; // Accept tokens as fresh as 0 minutes - THESE ARE GOLD!
+
+  public static isNewLaunch(token: any): boolean {
+    const now = Date.now();
+    
+    // Get token creation time
+    let createdAt = 0;
+    
+    if (token.pairCreatedAt) {
+      createdAt = token.pairCreatedAt * 1000; // Convert to milliseconds
+    } else if (token.createdAt) {
+      createdAt = token.createdAt;
+    } else {
+      console.log(`❌ NO CREATION TIME: ${token.baseToken?.symbol} - rejecting`);
+      return false; // No creation time = reject
+    }
+
+    const ageMs = now - createdAt;
+    const ageHours = ageMs / (1000 * 60 * 60);
+    const ageMinutes = ageMs / (1000 * 60);
+
+    // Too old - reject tokens older than 48 hours
+    if (ageHours > this.MAX_AGE_HOURS) {
+      console.log(`🕒 TOO OLD: ${token.baseToken?.symbol} (${ageHours.toFixed(1)}h old) - rejecting`);
+      return false;
+    }
+
+    // 🔥 ULTRA FRESH TOKENS (< 5 minutes) - HIGHEST PRIORITY
+    if (ageMinutes < 5) {
+      console.log(`🔥 ULTRA FRESH: ${token.baseToken?.symbol} (${ageMinutes.toFixed(1)}m old) - PRIORITY TARGET!`);
+      return true;
+    }
+
+    // 🚀 FRESH TOKENS (5 minutes - 1 hour) - HIGH PRIORITY  
+    if (ageHours < 1) {
+      console.log(`🚀 FRESH: ${token.baseToken?.symbol} (${ageMinutes.toFixed(0)}m old) - HIGH PRIORITY`);
+      return true;
+    }
+
+    // ✅ NEW TOKENS (1-48 hours) - VALID
+    console.log(`✅ VALID: ${token.baseToken?.symbol} (${ageHours.toFixed(1)}h old)`);
+    return true;
+  }
+
+  public static getPriorityLevel(ageMs: number): 'ULTRA' | 'HIGH' | 'MEDIUM' | 'LOW' {
+    const ageMinutes = ageMs / (1000 * 60);
+    const ageHours = ageMs / (1000 * 60 * 60);
+
+    if (ageMinutes < 5) return 'ULTRA';      // 0-5 minutes = ULTRA priority
+    if (ageHours < 1) return 'HIGH';        // 5 minutes - 1 hour = HIGH priority  
+    if (ageHours < 6) return 'MEDIUM';      // 1-6 hours = MEDIUM priority
+    return 'LOW';                           // 6-48 hours = LOW priority
+  }
+
+  public static formatAge(ageMs: number): string {
+    const seconds = Math.floor(ageMs / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+    
+    if (days > 0) return `${days}d ${hours % 24}h`;
+    if (hours > 0) return `${hours}h ${minutes % 60}m`;
+    if (minutes > 0) return `${minutes}m`;
+    return `${seconds}s`; // Show seconds for ultra-fresh tokens
+  }
+}
+
+Enhanced Processor with Ultra-Fresh Priority
+
+typescript
+// server/services/UltraFreshMemecoinProcessor.ts
+import { NewLaunchTimeFilter } from '../utils/NewLaunchTimeFilter';
+
+export class UltraFreshMemecoinProcessor {
+  private broadcaster: WebSocketBroadcaster;
+  private processedTokens = new Set<string>();
+  private isRunning = false;
+
+  constructor(broadcaster: WebSocketBroadcaster) {
+    this.broadcaster = broadcaster;
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    
+    this.isRunning = true;
+    console.log('🔥 Starting ULTRA-FRESH memecoin processor (prioritizing <5min tokens)...');
+    
+    // Process ultra-fresh tokens immediately
+    await this.processUltraFreshTokens();
+    
+    // Scan every 30 seconds for ultra-fresh detection
+    setInterval(async () => {
+      if (this.isRunning) {
+        await this.processUltraFreshTokens();
+      }
+    }, 30000);
+    
+    console.log('✅ Ultra-fresh processor active - targeting tokens <5 minutes old!');
+  }
+
+  private async processUltraFreshTokens(): Promise<void> {
+    try {
+      console.log('🔥 Scanning for ULTRA-FRESH launches (<5 minutes old)...');
+      
+      const freshTokens = await this.fetchFreshLaunches();
+      
+      if (freshTokens.length === 0) {
+        console.log('📭 No fresh tokens found');
+        return;
+      }
+
+      console.log(`📊 Analyzing ${freshTokens.length} tokens for ultra-fresh launches...`);
+      
+      let ultraFreshCount = 0;
+      let freshCount = 0;
+      let processedCount = 0;
+      let majorExcluded = 0;
+
+      // Sort by age - prioritize newest first
+      const sortedTokens = freshTokens.sort((a, b) => {
+        const ageA = Date.now() - (a.pairCreatedAt * 1000);
+        const ageB = Date.now() - (b.pairCreatedAt * 1000);
+        return ageA - ageB; // Newest first
+      });
+
+      for (const token of sortedTokens) {
+        const tokenKey = `${token.chainId}_${token.pairAddress}`;
+        
+        if (this.processedTokens.has(tokenKey)) {
+          continue;
+        }
+
+        // Exclude major tokens
+        if (MajorTokenExclusionList.isMajorToken(
+          token.baseToken?.symbol, 
+          token.baseToken?.address
+        )) {
+          majorExcluded++;
+          continue;
+        }
+
+        // Check if it's a valid new launch
+        if (!NewLaunchTimeFilter.isNewLaunch(token)) {
+          continue;
+        }
+
+        // Process the token
+        const processedToken = this.enrichTokenWithPriority(token);
+        
+        if (processedToken) {
+          this.processedTokens.add(tokenKey);
+          processedCount++;
+          
+          // Count by priority
+          if (processedToken.priority === 'ULTRA') {
+            ultraFreshCount++;
+          } else if (processedToken.priority === 'HIGH') {
+            freshCount++;
+          }
+          
+          // Broadcast with priority indication
+          const success = this.broadcaster.broadcastNewToken(processedToken);
+          
+          if (success) {
+            const priorityEmoji = processedToken.priority === 'ULTRA' ? '🔥🔥🔥' : 
+                                 processedToken.priority === 'HIGH' ? '🚀🚀' : '🚀';
+            
+            console.log(`${priorityEmoji} BROADCASTED: ${processedToken.symbol} (${processedToken.ageFormatted} old, ${processedToken.priority} priority)`);
+          }
+        }
+      }
+
+      console.log(`✅ ULTRA-FRESH SCAN COMPLETE:`);
+      console.log(`   🔥 ${ultraFreshCount} ULTRA-FRESH tokens (<5min)`);
+      console.log(`   🚀 ${freshCount} FRESH tokens (5min-1h)`); 
+      console.log(`   📊 ${processedCount} total processed`);
+      console.log(`   🚫 ${majorExcluded} major tokens excluded`);
+      
+    } catch (error) {
+      console.error('❌ Error processing ultra-fresh tokens:', error);
+    }
+  }
+
+  private enrichTokenWithPriority(token: any): any | null {
+    try {
+      const symbol = token.baseToken?.symbol || 'UNKNOWN';
+      const chainId = token.chainId;
+      const normalizedChain = chainId === 'ethereum' ? 'ethereum' : 'bsc';
+      
+      // Calculate exact age
+      const launchedAt = token.pairCreatedAt * 1000;
+      const age = Date.now() - launchedAt;
+      
+      // Get priority level based on age
+      const priority = NewLaunchTimeFilter.getPriorityLevel(age);
+      const ageFormatted = NewLaunchTimeFilter.formatAge(age);
+      
+      // Calculate risk (ultra-fresh tokens get bonus points for being early)
+      let riskScore = MemecoinDetector.calculateMemecoinRisk(token);
+      if (priority === 'ULTRA') {
+        riskScore = Math.max(0, riskScore - 10); // Reduce risk for ultra-fresh (early entry bonus)
+      }
+      
+      const enrichedToken = {
+        address: token.pairAddress,
+        symbol,
+        name: token.baseToken?.name || symbol,
+        chain: normalizedChain,
+        chainId: normalizedChain === 'ethereum' ? '1' : '56',
+        dex: token.dexId || 'Unknown',
+        priceUsd: parseFloat(token.priceUsd) || 0,
+        volume24h: token.volume?.h24 || 0,
+        liquidity: token.liquidity?.usd || 0,
+        priceChange1h: token.priceChange?.h1 || 0,
+        priceChange24h: token.priceChange?.h24 || 0,
+        launchedAt,
+        age: Math.floor(age / 1000),
+        ageFormatted,
+        priority, // ULTRA, HIGH, MEDIUM, LOW
+        isNewLaunch: true,
+        isUltraFresh: priority === 'ULTRA', // Special flag for <5min tokens
+        riskScore,
+        discoveryMethod: 'ULTRA_FRESH_SCAN',
+        baseTokenAddress: token.baseToken?.address,
+        pairCreatedAt: token.pairCreatedAt,
+        processedAt: Date.now()
+      };
+
+      return enrichedToken;
+    } catch (error) {
+      console.error('Error enriching token with priority:', error);
+      return null;
+    }
+  }
+
+  // ... rest of the methods remain the same
+}
+
+Frontend Priority Display
+
+tsx
+// src/components/TokenCard.tsx - Show priority levels
+export function TokenCard({ token }: { token: any }) {
+  const getPriorityDisplay = (priority: string, ageFormatted: string) => {
+    switch (priority) {
+      case 'ULTRA':
+        return <span className="ultra-fresh">🔥🔥🔥 ULTRA FRESH ({ageFormatted})</span>;
+      case 'HIGH':
+        return <span className="high-fresh">🚀🚀 FRESH ({ageFormatted})</span>;
+      case 'MEDIUM':
+        return <span className="medium-fresh">🚀 NEW ({ageFormatted})</span>;
+      default:
+        return <span className="low-fresh">✅ VALID ({ageFormatted})</span>;
+    }
+  };
+
+  return (
+    <div className={`token-card priority-${token.priority?.toLowerCase()}`}>
+      <div className="token-header">
+        <h3>{token.symbol}</h3>
+        {getPriorityDisplay(token.priority, token.ageFormatted)}
+      </div>
+      
+      {token.isUltraFresh && (
+        <div className="ultra-fresh-badge">
+          ⚡ ULTRA FRESH - PRIME ENTRY TARGET!
+        </div>
+      )}
+      
+      {/* Rest of token details */}
+    </div>
+  );
+}
+
+Expected Results
+
+After this fix, you'll see logs like:
+
+text
+🔥 Scanning for ULTRA-FRESH launches (<5 minutes old)...
+🔥 ULTRA FRESH: NEWMEME (2.5m old) - PRIORITY TARGET!
+🔥 ULTRA FRESH: BONKCOIN (45s old) - PRIORITY TARGET!
+🚀 FRESH: MOONSHOT (8m old) - HIGH PRIORITY
+🔥🔥🔥 BROADCASTED: NEWMEME (2m 30s old, ULTRA priority)
+🔥🔥🔥 BROADCASTED: BONKCOIN (45s old, ULTRA priority)
+✅ ULTRA-FRESH SCAN COMPLETE:
+   🔥 2 ULTRA-FRESH tokens (<5min)
+   🚀 1 FRESH tokens (5min-1h)
+
+Frontend will show:
+
+    ✅ 🔥🔥🔥 ULTRA FRESH (45s old) - for tokens under 5 minutes
+
+    ✅ 🚀🚀 FRESH (8m old) - for tokens 5 minutes to 1 hour
+
+    ✅ Prime entry targets highlighted with special badges
+
+    ✅ Seconds precision for ultra-fresh tokens
+
+Now your system will prioritize the freshest possible launches - exactly what you want for maximum early entry advantage! 🚀

@@ -1,0 +1,363 @@
+Perfect! I can see exactly what you mean from the TX Sniper interface. The "Connected" status with the green dot (highlighted in yellow) should be synchronized across ALL pages instead of each page having its own separate connection logic.
+
+Here's the unified connection system to sync all pages:
+1. Centralized Connection Status Component
+
+tsx
+// src/components/UnifiedConnectionStatus.tsx
+import React, { useState, useEffect } from 'react';
+
+const channels = ['analytics', 'settings', 'autotrade', 'txsniper', 'security'];
+
+export function UnifiedConnectionStatus() {
+  const [statusMap, setStatusMap] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let active = true;
+
+    async function fetchStatus() {
+      try {
+        const response = await fetch('/api/status');
+        const data = await response.json();
+        if (active) {
+          const results: Record<string, boolean> = {};
+          let allConnected = true;
+          
+          channels.forEach(ch => {
+            results[ch] = data.websockets && data.websockets[ch] > 0;
+            if (!results[ch]) allConnected = false;
+          });
+          
+          results['allConnected'] = allConnected;
+          setStatusMap(results);
+        }
+      } catch {
+        if (active) {
+          const results: Record<string, boolean> = {};
+          channels.forEach(ch => results[ch] = false);
+          results['allConnected'] = false;
+          setStatusMap(results);
+        }
+      }
+    }
+
+    fetchStatus();
+    const interval = setInterval(fetchStatus, 5000); // Poll every 5 seconds
+    
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
+
+  return (
+    <div className="connection-status-indicator">
+      <div className={`status-dot ${statusMap.allConnected ? 'connected' : 'disconnected'}`}></div>
+      <span className="status-text">
+        {statusMap.allConnected ? 'Connected' : 'Disconnected'}
+      </span>
+    </div>
+  );
+}
+
+2. Global Connection Context (Shared State)
+
+tsx
+// src/contexts/ConnectionContext.tsx
+import React, { createContext, useContext, useState, useEffect } from 'react';
+
+interface ConnectionState {
+  isConnected: boolean;
+  services: Record<string, boolean>;
+  lastUpdate: number;
+}
+
+const ConnectionContext = createContext<ConnectionState>({
+  isConnected: false,
+  services: {},
+  lastUpdate: 0
+});
+
+export function ConnectionProvider({ children }: { children: React.ReactNode }) {
+  const [connectionState, setConnectionState] = useState<ConnectionState>({
+    isConnected: false,
+    services: {},
+    lastUpdate: 0
+  });
+
+  useEffect(() => {
+    let mounted = true;
+
+    async function checkConnections() {
+      try {
+        const response = await fetch('/api/status');
+        if (response.ok) {
+          const data = await response.json();
+          
+          if (mounted) {
+            const services = {
+              analytics: data.websockets?.analytics > 0,
+              settings: data.websockets?.settings > 0,
+              autotrade: data.websockets?.autotrade > 0,
+              txsniper: data.websockets?.txsniper > 0,
+              security: data.websockets?.security > 0
+            };
+
+            const allConnected = Object.values(services).every(Boolean);
+
+            setConnectionState({
+              isConnected: allConnected,
+              services,
+              lastUpdate: Date.now()
+            });
+          }
+        }
+      } catch (error) {
+        if (mounted) {
+          setConnectionState({
+            isConnected: false,
+            services: {},
+            lastUpdate: Date.now()
+          });
+        }
+      }
+    }
+
+    checkConnections();
+    const interval = setInterval(checkConnections, 3000); // Check every 3 seconds
+
+    return () => {
+      mounted = false;
+      clearInterval(interval);
+    };
+  }, []);
+
+  return (
+    <ConnectionContext.Provider value={connectionState}>
+      {children}
+    </ConnectionContext.Provider>
+  );
+}
+
+export const useConnection = () => useContext(ConnectionContext);
+
+3. Header Connection Status (Like Your TX Sniper)
+
+tsx
+// src/components/HeaderConnectionStatus.tsx
+import React from 'react';
+import { useConnection } from '../contexts/ConnectionContext';
+
+export function HeaderConnectionStatus() {
+  const { isConnected, services, lastUpdate } = useConnection();
+
+  return (
+    <div className="header-connection-status">
+      {/* Main Status Indicator */}
+      <div className="status-indicator">
+        <div className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`}></div>
+        <span className="status-text">
+          {isConnected ? 'Connected' : 'Disconnected'}
+        </span>
+      </div>
+
+      {/* Detailed Service Status (Hover/Click to expand) */}
+      <div className="service-details">
+        {Object.entries(services).map(([service, connected]) => (
+          <div key={service} className={`service-status ${connected ? 'online' : 'offline'}`}>
+            <span className="service-name">{service}</span>
+            <div className={`service-dot ${connected ? 'green' : 'red'}`}></div>
+          </div>
+        ))}
+      </div>
+
+      {lastUpdate > 0 && (
+        <div className="last-update">
+          Updated: {new Date(lastUpdate).toLocaleTimeString()}
+        </div>
+      )}
+    </div>
+  );
+}
+
+4. CSS Styles for Connection Status
+
+css
+/* src/styles/connection-status.css */
+.connection-status-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 6px;
+}
+
+.status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transition: all 0.3s ease;
+}
+
+.status-dot.connected {
+  background: #00ff00;
+  box-shadow: 0 0 8px #00ff00;
+}
+
+.status-dot.disconnected {
+  background: #ff0000;
+  box-shadow: 0 0 8px #ff0000;
+}
+
+.status-text {
+  color: white;
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.service-details {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.service-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.service-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.service-dot.green {
+  background: #00ff00;
+}
+
+.service-dot.red {
+  background: #ff0000;
+}
+
+.last-update {
+  font-size: 10px;
+  color: #888;
+  margin-top: 2px;
+}
+
+5. Backend API Endpoint
+
+typescript
+// server/routes/status.ts
+export const statusRoutes = {
+  '/api/status': async (req: any, res: any) => {
+    try {
+      // Get actual WebSocket connection counts
+      const websocketCounts = {
+        analytics: getActiveConnections('analytics'),
+        settings: getActiveConnections('settings'), 
+        autotrade: getActiveConnections('autotrade'),
+        txsniper: getActiveConnections('txsniper'),
+        security: getActiveConnections('security')
+      };
+
+      const response = {
+        websockets: websocketCounts,
+        totalConnections: Object.values(websocketCounts).reduce((a, b) => a + b, 0),
+        serverStatus: 'online',
+        lastUpdate: Date.now()
+      };
+
+      res.json(response);
+    } catch (error) {
+      res.status(500).json({ 
+        error: 'Status check failed',
+        websockets: {},
+        serverStatus: 'error'
+      });
+    }
+  }
+};
+
+function getActiveConnections(channel: string): number {
+  // Replace with your actual WebSocket connection counting logic
+  // This should return the number of active connections for each channel
+  if (global.wss && global.wss.clients) {
+    return Array.from(global.wss.clients).filter(client => 
+      client.channel === channel && client.readyState === 1
+    ).length;
+  }
+  return 0;
+}
+
+6. App-Wide Integration
+
+tsx
+// src/App.tsx
+import React from 'react';
+import { ConnectionProvider } from './contexts/ConnectionContext';
+import { HeaderConnectionStatus } from './components/HeaderConnectionStatus';
+import { Router } from 'react-router-dom';
+
+export default function App() {
+  return (
+    <ConnectionProvider>
+      <div className="app">
+        {/* Header with unified connection status */}
+        <header className="app-header">
+          <div className="logo">TX SNIPER</div>
+          <HeaderConnectionStatus />
+        </header>
+
+        {/* Your existing routes and components */}
+        <main className="app-content">
+          {/* All your pages will now share the same connection status */}
+        </main>
+      </div>
+    </ConnectionProvider>
+  );
+}
+
+7. Remove Individual Page Connection Logic
+
+tsx
+// In each page (Analytics, Settings, Auto Trading, etc.)
+// REMOVE individual useWebSocket or connection hooks
+// REPLACE with the shared context
+
+// Before (remove this):
+// const { connected } = useWebSocket('analytics');
+
+// After (use this):
+import { useConnection } from '../contexts/ConnectionContext';
+
+export function AnalyticsPage() {
+  const { isConnected, services } = useConnection();
+  
+  return (
+    <div className="analytics-page">
+      {/* Page content - connection status comes from shared context */}
+      <div className="page-status">
+        Status: {services.analytics ? '🟢 Online' : '🔴 Offline'}
+      </div>
+    </div>
+  );
+}
+
+Expected Results
+
+After implementing this unified system:
+
+✅ All pages show the same connection status - green when connected, red when disconnected
+✅ Single source of truth - one API call updates all pages simultaneously
+✅ Real-time sync - status updates every 3 seconds across the entire app
+✅ Consistent UI - same connection indicator design on every page
+✅ Better performance - one status check instead of multiple per page
+
+Your "Connected" indicator will now be synchronized across Analytics, Settings, Auto Trading, TX Sniper AI, Security Check, and all other pages. When one page shows green, they all show green. When there's a disconnect, they all show red together.
+
+This creates the unified, professional experience you're looking for where all pages operate as one cohesive system rather than separate disconnected components.

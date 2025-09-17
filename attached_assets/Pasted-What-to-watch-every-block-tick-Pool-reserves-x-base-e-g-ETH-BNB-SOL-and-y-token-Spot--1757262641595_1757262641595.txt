@@ -1,0 +1,63 @@
+What to watch (every block / tick)
+
+Pool reserves: x (base, e.g., ETH/BNB/SOL) and y (token).
+
+Spot price (AMM): price = y/x (or x/y depending on pairing; be consistent).
+
+Liquidity $ (rough): liq_usd ≈ 2 * min( x*px_usd, y*py_usd ).
+
+Liquidity change: Δliq = (liq_usd_now - liq_usd_prev) / liq_usd_prev.
+
+Price change: Δp = (price_now - price_prev) / price_prev.
+
+Taxes / trading status (honeypot check): can buy? can sell?
+
+Mempool (optional, powerful): net pending buy vs sell notional into the pool.
+
+Lock status: LP token lock or timelock (from deployer/locker APIs when available).
+
+Stability rules (skip the fake moves)
+
+Minimum liquidity: skip pools with liq_usd < 50k.
+
+LP event skip: if Δliq ≥ +500% (e.g., $1k→$100k in one block) → wait 2–3 blocks before considering entries.
+
+Rug detection: if Δliq ≤ -80% in 1 block → treat as rug, do not enter/exit via market (only attempt if you already hold).
+
+Ignore math-glitches: if % change < -100% → data glitch / rug → no new entries.
+
+Entry logic (catch real dumps, not LP games)
+
+Enter only if all are true:
+
+liq_usd ≥ 50k and not in LP-wait window.
+
+Δp ≤ -0.40 (–40%) and ≥ -0.80 (–80%) within last 1–2 blocks.
+
+Mempool (if used): pending net buys > threshold after the dump (order-flow flip).
+
+Debounce: signal persists for one full block (ETH/ARB/OP) or ~2–3 seconds (BSC) / 800ms median (Solana).
+
+Impact check: your size moves price < 1–2%.
+
+Exit logic (profit fast, cut fast)
+
+Initial TP: +15% to +20% from fill.
+
+Hard SL: –8% to –12% from fill (wider on new pools).
+
+Trailing stop: trail 8–12% once unrealized ≥ +15%.
+
+Time stop: if not ≥ breakeven by 2 blocks (BSC/SOL) or 1–2 blocks (ETH/ARB) → flatten.
+
+“Ultra HFT” wiring (what you need)
+
+WebSockets to node/DEX subgraphs for per-block reserves (faster than polling).
+
+Mempool stream (where available): pending swaps to that pair.
+
+Private relay (ETH Flashbots, BSC private RPC) to reduce sandwich risk.
+
+Micro-latency queue: process updates FIFO with a small state machine.
+
+Tiny state machine (pseudocode)

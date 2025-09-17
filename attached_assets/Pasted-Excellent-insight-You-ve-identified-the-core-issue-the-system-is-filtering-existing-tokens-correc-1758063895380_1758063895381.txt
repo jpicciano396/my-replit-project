@@ -1,0 +1,552 @@
+Excellent insight! You've identified the core issue - the system is filtering existing tokens correctly but not detecting newly launched tokens. The same established tokens keep appearing because there's no real-time monitoring for fresh contract deployments and DEX pair creations.
+
+Here's the complete Real-Time New Token Launch Detection System:
+Multi-layer system for real-time detection of new tokens on Ethereum and BSC
+Multi-layer system for real-time detection of new tokens on Ethereum and BSC
+🚀 New Token Launch Detection Architecture
+Layer 1: Blockchain Event Monitor
+
+typescript
+// server/services/NewTokenLaunchDetector.ts
+import { ethers } from 'ethers';
+import { EventEmitter } from 'events';
+
+export class NewTokenLaunchDetector extends EventEmitter {
+  private ethProvider: ethers.providers.JsonRpcProvider;
+  private bscProvider: ethers.providers.JsonRpcProvider;
+  private startTime: number;
+  private detectedTokens = new Set<string>();
+
+  constructor() {
+    super();
+    this.ethProvider = new ethers.providers.JsonRpcProvider(process.env.ETH_RPC_URL);
+    this.bscProvider = new ethers.providers.JsonRpcProvider(process.env.BSC_RPC_URL);
+    this.startTime = Date.now(); // Only detect tokens from startup
+  }
+
+  public async startMonitoring(): Promise<void> {
+    console.log('🚀 Starting real-time new token detection...');
+    
+    // Monitor Ethereum
+    this.monitorEthereumLaunches();
+    
+    // Monitor BSC
+    this.monitorBSCLaunches();
+    
+    console.log('✅ Real-time token detection active on ETH and BSC');
+  }
+
+  private async monitorEthereumLaunches(): Promise<void> {
+    // Monitor new contract deployments
+    this.ethProvider.on('block', async (blockNumber) => {
+      await this.scanBlockForNewContracts(this.ethProvider, blockNumber, 'ethereum');
+    });
+
+    // Monitor Uniswap V2 Factory for new pairs
+    const uniswapV2Factory = '0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f';
+    await this.monitorDEXFactory(this.ethProvider, uniswapV2Factory, 'ethereum', 'UniswapV2');
+
+    // Monitor Uniswap V3 Factory  
+    const uniswapV3Factory = '0x1F98431c8aD98523631AE4a59f267346ea31F984';
+    await this.monitorDEXFactory(this.ethProvider, uniswapV3Factory, 'ethereum', 'UniswapV3');
+  }
+
+  private async monitorBSCLaunches(): Promise<void> {
+    // Monitor new contract deployments
+    this.bscProvider.on('block', async (blockNumber) => {
+      await this.scanBlockForNewContracts(this.bscProvider, blockNumber, 'bsc');
+    });
+
+    // Monitor PancakeSwap Factory for new pairs
+    const pancakeSwapFactory = '0xcA143Ce32Fe78f1f7019d7d551a6402fC5350c73';
+    await this.monitorDEXFactory(this.bscProvider, pancakeSwapFactory, 'bsc', 'PancakeSwap');
+  }
+
+  private async scanBlockForNewContracts(
+    provider: ethers.providers.JsonRpcProvider,
+    blockNumber: number,
+    chain: string
+  ): Promise<void> {
+    try {
+      const block = await provider.getBlockWithTransactions(blockNumber);
+      const blockTimestamp = block.timestamp * 1000;
+
+      // Only process recent blocks
+      if (blockTimestamp < this.startTime) return;
+
+      for (const tx of block.transactions) {
+        // Check for contract creation
+        if (tx.to === null && tx.creates) {
+          await this.handleNewContractDeployment(
+            provider,
+            tx.creates,
+            blockTimestamp,
+            chain,
+            blockNumber
+          );
+        }
+      }
+    } catch (error) {
+      console.error(`Error scanning block ${blockNumber} on ${chain}:`, error);
+    }
+  }
+
+  private async monitorDEXFactory(
+    provider: ethers.providers.JsonRpcProvider,
+    factoryAddress: string,
+    chain: string,
+    dexName: string
+  ): Promise<void> {
+    const factoryABI = [
+      'event PairCreated(address indexed token0, address indexed token1, address pair, uint256)'
+    ];
+
+    const factoryContract = new ethers.Contract(factoryAddress, factoryABI, provider);
+
+    factoryContract.on('PairCreated', async (token0, token1, pairAddress, pairIndex, event) => {
+      const blockTimestamp = Date.now(); // Use current time for real-time events
+      
+      console.log(`🔥 NEW PAIR DETECTED on ${dexName} (${chain}): ${token0} / ${token1}`);
+      
+      // Process both tokens in the pair
+      await this.handleNewTokenFromPair(token0, blockTimestamp, chain, dexName, pairAddress);
+      await this.handleNewTokenFromPair(token1, blockTimestamp, chain, dexName, pairAddress);
+    });
+
+    console.log(`📡 Monitoring ${dexName} factory on ${chain}: ${factoryAddress}`);
+  }
+
+  private async handleNewContractDeployment(
+    provider: ethers.providers.JsonRpcProvider,
+    contractAddress: string,
+    timestamp: number,
+    chain: string,
+    blockNumber: number
+  ): Promise<void> {
+    if (this.detectedTokens.has(contractAddress)) return;
+
+    try {
+      // Check if it's a token contract
+      const isToken = await this.isTokenContract(provider, contractAddress);
+      
+      if (isToken) {
+        console.log(`🎯 NEW TOKEN CONTRACT DEPLOYED on ${chain}: ${contractAddress} (Block: ${blockNumber})`);
+        
+        const tokenData = await this.extractTokenData(provider, contractAddress, chain, timestamp);
+        
+        if (tokenData) {
+          this.detectedTokens.add(contractAddress);
+          this.emit('newTokenLaunched', tokenData);
+        }
+      }
+    } catch (error) {
+      console.error(`Error processing contract ${contractAddress}:`, error);
+    }
+  }
+
+  private async handleNewTokenFromPair(
+    tokenAddress: string,
+    timestamp: number,
+    chain: string,
+    dexName: string,
+    pairAddress: string
+  ): Promise<void> {
+    if (this.detectedTokens.has(tokenAddress)) return;
+    
+    // Skip stablecoins and wrapped tokens
+    const knownTokens = [
+      '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', // WETH
+      '0xA0b86a33E6B3E96a0b3F5B1Cb3f8Eb5d0B9c7B9E', // USDC
+      '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c', // WBNB
+      // Add more known tokens
+    ];
+
+    if (knownTokens.includes(tokenAddress)) return;
+
+    try {
+      const provider = chain === 'ethereum' ? this.ethProvider : this.bscProvider;
+      const tokenData = await this.extractTokenData(provider, tokenAddress, chain, timestamp);
+      
+      if (tokenData) {
+        tokenData.discoveryMethod = 'DEX_PAIR';
+        tokenData.dexName = dexName;
+        tokenData.pairAddress = pairAddress;
+        
+        console.log(`🔥 NEW TOKEN FROM PAIR on ${dexName}: ${tokenData.symbol} (${tokenAddress})`);
+        
+        this.detectedTokens.add(tokenAddress);
+        this.emit('newTokenLaunched', tokenData);
+      }
+    } catch (error) {
+      console.error(`Error processing token from pair ${tokenAddress}:`, error);
+    }
+  }
+}
+
+Layer 2: Token Data Extraction & Validation
+
+typescript
+// Continuation of NewTokenLaunchDetector class
+
+  private async isTokenContract(
+    provider: ethers.providers.JsonRpcProvider,
+    contractAddress: string
+  ): Promise<boolean> {
+    try {
+      const tokenABI = [
+        'function name() view returns (string)',
+        'function symbol() view returns (string)',
+        'function totalSupply() view returns (uint256)',
+        'function decimals() view returns (uint8)'
+      ];
+
+      const contract = new ethers.Contract(contractAddress, tokenABI, provider);
+      
+      // Try to call standard ERC-20 functions
+      await Promise.all([
+        contract.name(),
+        contract.symbol(),
+        contract.totalSupply()
+      ]);
+      
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  private async extractTokenData(
+    provider: ethers.providers.JsonRpcProvider,
+    tokenAddress: string,
+    chain: string,
+    timestamp: number
+  ): Promise<any | null> {
+    try {
+      const tokenABI = [
+        'function name() view returns (string)',
+        'function symbol() view returns (string)',
+        'function totalSupply() view returns (uint256)',
+        'function decimals() view returns (uint8)',
+        'function balanceOf(address) view returns (uint256)'
+      ];
+
+      const contract = new ethers.Contract(tokenAddress, tokenABI, provider);
+      
+      const [name, symbol, totalSupply, decimals] = await Promise.all([
+        contract.name(),
+        contract.symbol(),
+        contract.totalSupply(),
+        contract.decimals()
+      ]);
+
+      // Basic validation
+      if (!name || !symbol || name.length > 50 || symbol.length > 10) {
+        return null;
+      }
+
+      const tokenData = {
+        address: tokenAddress,
+        name,
+        symbol,
+        decimals: decimals.toString(),
+        totalSupply: totalSupply.toString(),
+        chain,
+        chainId: chain === 'ethereum' ? '1' : '56',
+        launchedAt: timestamp,
+        discoveryMethod: 'CONTRACT_DEPLOYMENT',
+        age: Date.now() - timestamp,
+        isNewLaunch: true,
+        riskScore: await this.calculateRiskScore(contract, totalSupply, decimals)
+      };
+
+      return tokenData;
+    } catch (error) {
+      console.error(`Error extracting token data for ${tokenAddress}:`, error);
+      return null;
+    }
+  }
+
+  private async calculateRiskScore(
+    contract: ethers.Contract,
+    totalSupply: ethers.BigNumber,
+    decimals: number
+  ): Promise<number> {
+    let riskScore = 0;
+
+    try {
+      // Check for extremely high total supply (potential scam)
+      const maxSupply = ethers.utils.parseUnits('1000000000', decimals); // 1B tokens
+      if (totalSupply.gt(maxSupply)) {
+        riskScore += 30;
+      }
+
+      // Check for ownership concentration
+      const ownerBalance = await contract.balanceOf(await contract.signer?.getAddress() || '0x0');
+      const ownershipPercentage = ownerBalance.mul(100).div(totalSupply);
+      
+      if (ownershipPercentage.gt(90)) {
+        riskScore += 40; // High centralization
+      } else if (ownershipPercentage.gt(50)) {
+        riskScore += 20;
+      }
+
+      // Additional checks can be added here
+      // - Honeypot detection
+      // - Liquidity lock verification
+      // - Contract verification status
+
+    } catch (error) {
+      riskScore += 10; // Penalty for analysis failure
+    }
+
+    return Math.min(riskScore, 100); // Cap at 100
+  }
+
+Layer 3: Real-Time Broadcasting System
+
+typescript
+// server/services/TokenBroadcaster.ts
+import { NewTokenLaunchDetector } from './NewTokenLaunchDetector';
+import { broadcastToChannel } from '../ws'; // Your WebSocket broadcasting
+
+export class TokenBroadcaster {
+  private detector: NewTokenLaunchDetector;
+  private recentLaunches: any[] = [];
+  private readonly MAX_RECENT_TOKENS = 100;
+
+  constructor() {
+    this.detector = new NewTokenLaunchDetector();
+    this.setupEventHandlers();
+  }
+
+  public async start(): Promise<void> {
+    await this.detector.startMonitoring();
+    console.log('📡 Token broadcaster active');
+  }
+
+  private setupEventHandlers(): void {
+    this.detector.on('newTokenLaunched', (tokenData) => {
+      this.handleNewTokenLaunch(tokenData);
+    });
+  }
+
+  private handleNewTokenLaunch(tokenData: any): void {
+    // Add timestamp and processing info
+    const enrichedToken = {
+      ...tokenData,
+      processedAt: Date.now(),
+      id: `${tokenData.chain}_${tokenData.address}`,
+      ageMinutes: Math.floor((Date.now() - tokenData.launchedAt) / 60000)
+    };
+
+    // Add to recent launches
+    this.recentLaunches.unshift(enrichedToken);
+    if (this.recentLaunches.length > this.MAX_RECENT_TOKENS) {
+      this.recentLaunches.pop();
+    }
+
+    // Broadcast to frontend
+    this.broadcastNewToken(enrichedToken);
+
+    // Log discovery
+    console.log(`🚀 BROADCASTING NEW TOKEN: ${enrichedToken.symbol} on ${enrichedToken.chain}`);
+    console.log(`   📊 Risk Score: ${enrichedToken.riskScore}%`);
+    console.log(`   ⏰ Age: ${enrichedToken.ageMinutes} minutes`);
+  }
+
+  private broadcastNewToken(tokenData: any): void {
+    // Broadcast to TX Sniper page
+    broadcastToChannel('txsniper', {
+      type: 'newTokenLaunch',
+      token: tokenData,
+      timestamp: Date.now()
+    });
+
+    // Broadcast to Analytics page
+    broadcastToChannel('analytics', {
+      type: 'tokenLaunchStats',
+      recentLaunches: this.recentLaunches.slice(0, 10), // Last 10
+      totalDetected: this.recentLaunches.length
+    });
+
+    // Broadcast to Security page if high risk
+    if (tokenData.riskScore > 50) {
+      broadcastToChannel('security', {
+        type: 'highRiskToken',
+        token: tokenData,
+        alerts: [{
+          id: `risk_${tokenData.id}`,
+          level: 'warn',
+          msg: `⚠️ High risk token detected: ${tokenData.symbol} (${tokenData.riskScore}% risk)`,
+          timestamp: Date.now()
+        }]
+      });
+    }
+  }
+
+  public getRecentLaunches(): any[] {
+    return this.recentLaunches;
+  }
+}
+
+Layer 4: API Endpoints for Fresh Token Data
+
+typescript
+// server/routes/tokenLaunchRoutes.ts
+import { TokenBroadcaster } from '../services/TokenBroadcaster';
+
+export class TokenLaunchRoutes {
+  private broadcaster: TokenBroadcaster;
+
+  constructor(broadcaster: TokenBroadcaster) {
+    this.broadcaster = broadcaster;
+  }
+
+  // Get recently launched tokens
+  public getRecentLaunches = (req: any, res: any) => {
+    const { limit = 50, chain, maxAge } = req.query;
+    
+    let tokens = this.broadcaster.getRecentLaunches();
+    
+    // Filter by chain if specified
+    if (chain) {
+      tokens = tokens.filter(token => token.chain === chain);
+    }
+    
+    // Filter by age if specified (in minutes)
+    if (maxAge) {
+      const maxAgeMs = parseInt(maxAge) * 60 * 1000;
+      const cutoff = Date.now() - maxAgeMs;
+      tokens = tokens.filter(token => token.launchedAt > cutoff);
+    }
+    
+    // Limit results
+    tokens = tokens.slice(0, parseInt(limit));
+    
+    res.json({
+      tokens,
+      meta: {
+        total: tokens.length,
+        chains: ['ethereum', 'bsc'],
+        maxAge: maxAge || 'all',
+        generatedAt: Date.now()
+      }
+    });
+  };
+
+  // Get live launch statistics
+  public getLaunchStats = (req: any, res: any) => {
+    const tokens = this.broadcaster.getRecentLaunches();
+    const now = Date.now();
+    
+    const stats = {
+      total: tokens.length,
+      last24h: tokens.filter(t => (now - t.launchedAt) < 24 * 60 * 60 * 1000).length,
+      lastHour: tokens.filter(t => (now - t.launchedAt) < 60 * 60 * 1000).length,
+      byChain: {
+        ethereum: tokens.filter(t => t.chain === 'ethereum').length,
+        bsc: tokens.filter(t => t.chain === 'bsc').length
+      },
+      highRisk: tokens.filter(t => t.riskScore > 70).length,
+      averageRisk: tokens.reduce((sum, t) => sum + t.riskScore, 0) / tokens.length || 0
+    };
+    
+    res.json({ stats, timestamp: now });
+  };
+}
+
+Layer 5: Frontend Integration
+
+tsx
+// src/hooks/useNewTokenLaunches.ts
+import { useState, useEffect } from 'react';
+import { useWebSocket } from './useWebSocket';
+
+export function useNewTokenLaunches() {
+  const [recentTokens, setRecentTokens] = useState([]);
+  const [launchStats, setLaunchStats] = useState({});
+  const { data, connected } = useWebSocket('txsniper', {});
+
+  useEffect(() => {
+    if (data?.type === 'newTokenLaunch') {
+      setRecentTokens(prev => [data.token, ...prev.slice(0, 49)]); // Keep last 50
+    }
+  }, [data]);
+
+  // Fetch initial data
+  useEffect(() => {
+    const fetchInitialData = async () => {
+      try {
+        const [tokensRes, statsRes] = await Promise.all([
+          fetch('/api/tokens/recent-launches?limit=50'),
+          fetch('/api/tokens/launch-stats')
+        ]);
+        
+        const tokensData = await tokensRes.json();
+        const statsData = await statsRes.json();
+        
+        setRecentTokens(tokensData.tokens);
+        setLaunchStats(statsData.stats);
+      } catch (error) {
+        console.error('Error fetching launch data:', error);
+      }
+    };
+
+    fetchInitialData();
+  }, []);
+
+  return {
+    recentTokens,
+    launchStats,
+    connected,
+    totalDetected: recentTokens.length
+  };
+}
+
+Layer 6: Environment Configuration
+
+bash
+# .env file
+ETH_RPC_URL=https://eth-mainnet.alchemyapi.io/v2/YOUR_API_KEY
+BSC_RPC_URL=https://bsc-dataseed.binance.org/
+DETECTION_START_TIME=immediate
+MAX_TOKEN_AGE_HOURS=24
+RISK_THRESHOLD=50
+
+Layer 7: Server Integration
+
+typescript
+// server/index.ts - Add to your main server
+import { TokenBroadcaster } from './services/TokenBroadcaster';
+import { TokenLaunchRoutes } from './routes/tokenLaunchRoutes';
+
+// Initialize the token launch detection system
+const tokenBroadcaster = new TokenBroadcaster();
+const tokenRoutes = new TokenLaunchRoutes(tokenBroadcaster);
+
+// Start real-time detection
+tokenBroadcaster.start();
+
+// Add API routes
+app.get('/api/tokens/recent-launches', tokenRoutes.getRecentLaunches);
+app.get('/api/tokens/launch-stats', tokenRoutes.getLaunchStats);
+
+console.log('🚀 Real-time new token detection system active');
+
+Expected Results
+
+After implementing this system, you'll see:
+
+text
+🚀 Starting real-time new token detection...
+📡 Monitoring UniswapV2 factory on ethereum: 0x5C69...
+📡 Monitoring PancakeSwap factory on bsc: 0xcA14...
+✅ Real-time token detection active on ETH and BSC
+
+🔥 NEW PAIR DETECTED on PancakeSwap (bsc): 0xA1b2... / 0xbb4C...
+🎯 NEW TOKEN CONTRACT DEPLOYED on ethereum: 0x123... (Block: 18562847)
+🚀 BROADCASTING NEW TOKEN: NEWCOIN on bsc
+   📊 Risk Score: 25%
+   ⏰ Age: 2 minutes
+
+This system will actively discover newly launched tokens within minutes of their deployment or first DEX listing, providing your TX Sniper with genuine fresh launches instead of recycling 

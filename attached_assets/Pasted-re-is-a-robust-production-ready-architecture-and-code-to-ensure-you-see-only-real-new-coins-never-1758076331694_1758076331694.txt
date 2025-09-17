@@ -1,0 +1,127 @@
+re is a robust, production-ready architecture and code to ensure you see only real, new coins (never synthetic/test tokens), no matter what, with automatic fallback, logging, and lockout of fake token generation when DexScreener is operational.
+🟩 Permanent Solution: Only Real New Tokens
+1. Reliable DexScreener Integration + Fallback Lock
+
+typescript
+// services/StrictDexScreenerTokenFetcher.ts
+export class StrictDexScreenerTokenFetcher {
+  private readonly ENDPOINTS = [
+    'https://api.dexscreener.com/latest/dex/pairs/ethereum',
+    'https://api.dexscreener.com/latest/dex/pairs/bsc',
+    'https://api.dexscreener.com/latest/dex/search?q=ethereum',
+    'https://api.dexscreener.com/latest/dex/search?q=bsc',
+  ];
+
+  private fallbackEnabled = false;
+  private lastSuccessfulFetch = 0;
+  private readonly fallbackLockDuration = 15 * 60 * 1000; // 15 minutes
+
+  // Attempt all endpoints, return the union of unique new tokens (prefer freshest)
+  public async fetchFreshTokens(): Promise<any[]> {
+    let tokens: any[] = [];
+    for (const url of this.ENDPOINTS) {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Sniper/1.0)',
+            'Accept': 'application/json'
+          },
+          timeout: 10000
+        });
+        if (!res.ok) {
+          console.warn(`[DexScreener 404] URL failed: ${url} Status: ${res.status}`);
+          continue;
+        }
+        const data = await res.json();
+        if (data.pairs && Array.isArray(data.pairs)) {
+          tokens = tokens.concat(data.pairs);
+        }
+        this.lastSuccessfulFetch = Date.now();
+        this.fallbackEnabled = false;
+      } catch (err) {
+        console.warn(`[DexScreener ERROR] Endpoint: ${url}\n${err}`);
+      }
+    }
+    // Deduplicate by pair or token address
+    const seen = new Set<string>();
+    const realTokens = tokens.filter(t => {
+      const key = t.pairAddress || t.address;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    // Activate fallback only if ZERO tokens and all endpoints failed for 15 minutes
+    if (realTokens.length === 0) {
+      if (Date.now() - this.lastSuccessfulFetch > this.fallbackLockDuration) {
+        this.fallbackEnabled = true;
+      }
+      if (this.fallbackEnabled) {
+        console.warn("🟧 DexScreener failed persistently, but fallback/test tokens DISABLED for safety.");
+        // Instead of generating test tokens, return [];
+        return [];
+      }
+    }
+    // Return ONLY real tokens
+    return realTokens;
+  }
+}
+
+2. Token Processor: No Emergency Generation
+
+typescript
+// services/TokenDiscoveryStrictMode.ts
+import { StrictDexScreenerTokenFetcher } from './StrictDexScreenerTokenFetcher';
+
+export class TokenDiscoveryStrictMode {
+  private fetcher: StrictDexScreenerTokenFetcher;
+  private processedSet = new Set<string>();
+
+  constructor() {
+    this.fetcher = new StrictDexScreenerTokenFetcher();
+  }
+
+  public async process(): Promise<any[]> {
+    const tokens = await this.fetcher.fetchFreshTokens();
+    const newOnes: any[] = [];
+    for (const token of tokens) {
+      const key = token.pairAddress || token.address;
+      if (this.processedSet.has(key)) continue;
+      // Optional: filter by PairCreated age, etc, here
+      newOnes.push(token);
+      this.processedSet.add(key);
+    }
+    // Explicitly log if nothing new—do not synthesize fakes.
+    if (newOnes.length === 0) {
+      console.log("🟨 No real new tokens detected this cycle (but NOT showing fakes).");
+    }
+    return newOnes;
+  }
+}
+
+3. WebSocket/Queue: Only Send Real Tokens
+
+Your token streaming/broadcast code should only process tokens discovered from the above. Never call the test/emergency token generator.
+4. Monitoring and Safety
+
+    Add an admin endpoint or console log:
+
+        If fallbackEnabled is true, display a warning banner in your frontend ("Real token data unavailable—check DexScreener or network status.")
+
+    Log every fetch’s HTTP status, so you know precisely why you’re seeing nothing.
+
+5. Sync Your Pipeline
+Stage	Behavior
+Discovery	Only real API tokens; never synth; 404=noop
+Enrichment	Process only real tokens
+Broadcast	Only tokens with valid real data
+Frontend	If array empty, show "No fresh tokens detected"
+What This Guarantees:
+
+    No more fake, synthetic, or repeating tokens ever
+
+    If DexScreener is down or unreachable, you see nothing (with clear logs/status)
+
+    Once real data returns, so do genuine new launches
+
+Optional:
+If you want to allow test-mode only under explicit admin flag (never automatically), wrap emergency token generation in a protected block with a console or ENV toggle.

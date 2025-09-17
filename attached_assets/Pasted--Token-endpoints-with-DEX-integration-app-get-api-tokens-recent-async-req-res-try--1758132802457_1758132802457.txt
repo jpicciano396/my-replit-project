@@ -1,0 +1,150 @@
+// Token endpoints with DEX integration
+app.get('/api/tokens/recent', async (req, res) => {
+  try {
+    const hours = parseInt(req.query.hours as string) || 24;
+    let tokens = await storage.getRecentTokens(hours);
+    
+    // LOCKED: NO TEST/FAKE TOKENS ALLOWED - Only real blockchain data permitted
+    if (tokens.length === 0) {
+      console.log('✅ No tokens in database - waiting for real blockchain detections only');
+      // Return empty array - no fake tokens will be generated
+    }
+    
+    res.json(tokens);
+  } catch (error) {
+    console.error('Error in /api/tokens/recent:', error);
+    res.status(500).json({ error: 'Failed to fetch recent tokens' });
+  }
+});
+
+app.get('/api/tokens/search', async (req, res) => {
+  try {
+    const query = req.query.q as string;
+    if (!query || typeof query !== 'string') {
+      return res.status(400).json({ error: 'Query parameter "q" is required' });
+    }
+    
+    const limit = parseInt(req.query.limit as string) || 20;
+    
+    // First search local database
+    let results = await storage.searchTokens(query, limit);
+    
+    // If no local results, search external APIs
+    if (results.length === 0) {
+      console.log(`🔍 No local results for "${query}", searching external APIs...`);
+      const externalResults = await searchExternalTokens(query, limit);
+      results = externalResults;
+    }
+    
+    res.json(results);
+  } catch (error) {
+    console.error('Error in /api/tokens/search:', error);
+    res.status(500).json({ error: 'Failed to search tokens' });
+  }
+});
+
+// Helper function to search external token APIs
+async function searchExternalTokens(query: string, limit: number = 10): Promise<any[]> {
+  try {
+    // Check if query looks like a contract address
+    const isContractAddress = /^0x[a-fA-F0-9]{40}$/.test(query);
+    
+    if (isContractAddress) {
+      // Search by contract address using DexScreener API
+      return await searchDexScreenerByAddress(query);
+    } else {
+      // Search by name/symbol using multiple APIs in parallel for better coverage
+      const [dexScreenerResults, coinGeckoResults, uniswapResults] = await Promise.allSettled([
+        searchDexScreenerByName(query, limit),
+        searchCoinGeckoByName(query, limit),
+        searchUniswapTokens(query, Math.ceil(limit/2))
+      ]);
+      
+      let combinedResults: any[] = [];
+      
+      // Combine results from all sources
+      if (dexScreenerResults.status === 'fulfilled') {
+        combinedResults = [...combinedResults, ...dexScreenerResults.value];
+      }
+      
+      if (uniswapResults.status === 'fulfilled') {
+        const existingAddresses = new Set(combinedResults.map(t => t.address.toLowerCase()));
+        const newTokens = uniswapResults.value.filter(t => 
+          !existingAddresses.has(t.address.toLowerCase())
+        );
+        combinedResults = [...combinedResults, ...newTokens];
+      }
+      
+      // Add CoinGecko results (avoiding duplicates)
+      if (coinGeckoResults.status === 'fulfilled') {
+        const existingSymbols = new Set(combinedResults.map(t => t.symbol.toLowerCase()));
+        const newTokens = coinGeckoResults.value.filter(t => 
+          !existingSymbols.has(t.symbol.toLowerCase())
+        );
+        combinedResults = [...combinedResults, ...newTokens];
+      }
+      
+      // Enhanced sorting - prioritize ultra-recent launches first
+      combinedResults.sort((a, b) => {
+        const aLaunchTime = new Date(a.launchedAt).getTime();
+        const bLaunchTime = new Date(b.launchedAt).getTime();
+        const now = Date.now();
+        
+        // Time thresholds for recency detection
+        const fifteenMinutesAgo = now - (15 * 60 * 1000);  // Ultra recent
+        const oneHourAgo = now - (60 * 60 * 1000);         // Very recent
+        const sixHoursAgo = now - (6 * 60 * 60 * 1000);    // Recent
+        const oneDayAgo = now - (24 * 60 * 60 * 1000);     // Daily recent
+        
+        // Check recency levels
+        const aUltraRecent = aLaunchTime > fifteenMinutesAgo;
+        const bUltraRecent = bLaunchTime > fifteenMinutesAgo;
+        
+        const aVeryRecent = aLaunchTime > oneHourAgo;
+        const bVeryRecent = bLaunchTime > oneHourAgo;
+        
+        const aRecent = aLaunchTime > sixHoursAgo;
+        const bRecent = bLaunchTime > sixHoursAgo;
+        
+        const aDailyRecent = aLaunchTime > oneDayAgo;
+        const bDailyRecent = bLaunchTime > oneDayAgo;
+        
+        // Check for exact matches
+        const aExactMatch = a.name.toLowerCase() === query.toLowerCase() || a.symbol.toLowerCase() === query.toLowerCase();
+        const bExactMatch = b.name.toLowerCase() === query.toLowerCase() || b.symbol.toLowerCase() === query.toLowerCase();
+        
+        // PRIORITY 1: Ultra recent tokens (< 15 minutes) - HIGHEST PRIORITY
+        if (aUltraRecent && !bUltraRecent) return -1;
+        if (!aUltraRecent && bUltraRecent) return 1;
+        if (aUltraRecent && bUltraRecent) return bLaunchTime - aLaunchTime; // Newer first
+        
+        // PRIORITY 2: Very recent tokens (< 1 hour)
+        if (aVeryRecent && !bVeryRecent) return -1;
+        if (!aVeryRecent && bVeryRecent) return 1;
+        if (aVeryRecent && bVeryRecent) return bLaunchTime - aLaunchTime; // Newer first
+        
+        // PRIORITY 3: Recent tokens (< 6 hours)
+        if (aRecent && !bRecent) return -1;
+        if (!aRecent && bRecent) return 1;
+        if (aRecent && bRecent) return bLaunchTime - aLaunchTime; // Newer first
+        
+        // PRIORITY 4: Daily recent tokens (< 24 hours)
+        if (aDailyRecent && !bDailyRecent) return -1;
+        if (!aDailyRecent && bDailyRecent) return 1;
+        if (aDailyRecent && bDailyRecent) return bLaunchTime - aLaunchTime; // Newer first
+        
+        // PRIORITY 5: Exact matches
+        if (aExactMatch && !bExactMatch) return -1;
+        if (!aExactMatch && bExactMatch) return 1;
+        
+        // PRIORITY 6: For everything else, sort by launch time (newer first)
+        return bLaunchTime - aLaunchTime;
+      });
+      
+      return combinedResults.slice(0, limit);
+    }
+  } catch (error) {
+    console.error('External token search error:', error);
+    return [];
+  }
+}

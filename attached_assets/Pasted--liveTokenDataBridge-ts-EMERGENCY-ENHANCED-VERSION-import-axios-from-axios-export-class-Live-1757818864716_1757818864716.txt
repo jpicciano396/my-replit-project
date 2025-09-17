@@ -1,0 +1,132 @@
+// liveTokenDataBridge.ts - EMERGENCY ENHANCED VERSION
+import axios from 'axios';
+
+export class LiveTokenDataBridge {
+  private trackedTokens = new Set<string>();
+  private tokenDataCache = new Map<string, any>();
+  private priceHistory = new Map<string, any[]>();
+  private pollerInterval: NodeJS.Timeout | null = null;
+  private backgroundPollerActive = false;
+  private errorCount = 0;
+  private circuitBreakerActive = false;
+  private lastGoodData = new Map<string, any>();
+
+  // CRITICAL: Reduced thresholds for faster data
+  private config = {
+    minSamplesForVolatility: 3, // Reduced from 10
+    backgroundPollerInterval: 10000, // 10 seconds
+    maxHistoryLength: 50,
+    circuitBreakerThreshold: 5,
+    apiTimeout: 5000
+  };
+
+  async startBackgroundPoller(): Promise<void> {
+    if (this.backgroundPollerActive) {
+      console.log('⚡ Background poller already running');
+      return;
+    }
+
+    this.backgroundPollerActive = true;
+    console.log('🚀 Starting EMERGENCY background poller (10s intervals)');
+
+    const pollTokens = async () => {
+      try {
+        if (this.circuitBreakerActive) {
+          console.log('🔴 Circuit breaker active - attempting recovery...');
+          await this.attemptRecovery();
+          return;
+        }
+
+        const tokens = Array.from(this.trackedTokens);
+        if (tokens.length === 0) return;
+
+        console.log(`📊 EMERGENCY POLL: Processing ${tokens.length} tokens...`);
+
+        // Process in smaller batches to avoid timeouts
+        const batchSize = 3;
+        for (let i = 0; i < tokens.length; i += batchSize) {
+          const batch = tokens.slice(i, i + batchSize);
+
+          await Promise.allSettled(batch.map(async (tokenAddress) => {
+            try {
+              const data = await this.fetchTokenDataWithFallback(tokenAddress);
+              if (data && this.isValidData(data)) {
+                this.addToHistory(tokenAddress, data);
+                await this.updateVolatilityData(tokenAddress);
+                this.errorCount = 0; // Reset on success
+                console.log(`✅ Updated ${tokenAddress.substring(0, 8)}: $${data.price?.toFixed(8) || 0} | Vol: ${data.volatility_1h?.toFixed(2) || 0}%`);
+              } else {
+                this.handleFailedFetch(tokenAddress);
+              }
+            } catch (error) {
+              console.warn(`⚠️ Failed to update ${tokenAddress.substring(0, 8)}: ${error.message}`);
+              this.handleFailedFetch(tokenAddress);
+            }
+          }));
+        }
+
+      } catch (error) {
+        console.error('❌ Background poller error:', error);
+        this.errorCount++;
+        if (this.errorCount >= this.config.circuitBreakerThreshold) {
+          this.activateCircuitBreaker();
+        }
+      }
+    };
+
+    // Start immediately
+    await pollTokens();
+
+    // Set interval
+    this.pollerInterval = setInterval(pollTokens, this.config.backgroundPollerInterval);
+  }
+
+  private async fetchTokenDataWithFallback(tokenAddress: string): Promise<any> {
+    // Try multiple data sources with aggressive fallbacks
+    const dataSources = [
+      () => this.fetchFromDexScreener(tokenAddress),
+      () => this.fetchFromBackupAPI(tokenAddress),
+      () => this.getLastGoodData(tokenAddress)
+    ];
+
+    for (const fetchMethod of dataSources) {
+      try {
+        const data = await fetchMethod();
+        if (data && this.isValidData(data)) {
+          this.lastGoodData.set(tokenAddress, data);
+          return data;
+        }
+      } catch (error) {
+        console.warn(`Data source failed for ${tokenAddress}: ${error.message}`);
+        continue;
+      }
+    }
+
+    return null;
+  }
+
+  private async fetchFromDexScreener(tokenAddress: string): Promise<any> {
+    try {
+      const url = `https://api.dexscreener.com/latest/dex/tokens/${tokenAddress}`;
+      
+      const response = await axios.get(url, {
+        timeout: this.config.apiTimeout,
+        headers: {
+          'User-Agent': 'TX-Sniper-Bot/1.0'
+        }
+      });
+
+      if (response.status !== 200 || !response.data) {
+        throw new Error(`Invalid response: ${response.status}`);
+      }
+
+      const pairs = response.data.pairs;
+      if (!pairs || pairs.length === 0) {
+        throw new Error('No pairs found');
+      }
+
+      // Get best pair by liquidity
+      const bestPair = pairs.reduce((best: any, current: any) => {
+        const currentLiq = parseFloat(current.liquidity?.usd || '0');
+        const bestLiq = parseFloat(best.liquidity?.usd || '0');
+        return currentLiq > bestLiq ? current : best

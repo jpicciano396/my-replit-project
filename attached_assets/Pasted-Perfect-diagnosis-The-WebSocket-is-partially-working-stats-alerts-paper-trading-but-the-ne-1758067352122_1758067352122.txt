@@ -1,0 +1,515 @@
+Perfect diagnosis! 🎯 The WebSocket is partially working (stats, alerts, paper trading ✅) but the new_token channel subscription is broken ❌. The tokens are being detected (1DREAM, eMDR, AKITA) but can't reach your frontend because there are "No clients connected to channel: new_token".
+
+Here's the complete fix to get your fresh token broadcasts working:
+🔧 WebSocket Channel Subscription Fix - Complete Solution
+Step 1: Fixed WebSocket Server with Multi-Channel Support
+
+typescript
+// server/services/WebSocketChannelManager.ts
+import { WebSocketServer, WebSocket } from 'ws';
+
+export class WebSocketChannelManager {
+  private wss: WebSocketServer | null = null;
+  private channels = new Map<string, Set<WebSocket>>(); // channel -> clients
+  private clientChannels = new Map<WebSocket, string>(); // client -> channel
+
+  constructor(server: any) {
+    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.setupServer();
+  }
+
+  private setupServer(): void {
+    if (!this.wss) return;
+
+    this.wss.on('connection', (ws: WebSocket, req) => {
+      console.log('🔌 New WebSocket connection established');
+      
+      // Send welcome message
+      this.sendSafe(ws, {
+        type: 'welcome',
+        message: 'WebSocket connected - ready for channel subscriptions',
+        availableChannels: ['new_token', 'stats', 'alerts', 'paper_trading']
+      });
+
+      // Handle messages from client (subscription requests)
+      ws.on('message', (data) => {
+        try {
+          const message = JSON.parse(data.toString());
+          this.handleClientMessage(ws, message);
+        } catch (error) {
+          console.error('❌ Invalid message from client:', error);
+        }
+      });
+
+      // Handle client disconnect
+      ws.on('close', () => {
+        this.unsubscribeFromAllChannels(ws);
+      });
+
+      ws.on('error', (error) => {
+        console.error('💥 WebSocket error:', error);
+        this.unsubscribeFromAllChannels(ws);
+      });
+    });
+
+    console.log('✅ WebSocket Channel Manager initialized');
+  }
+
+  private handleClientMessage(ws: WebSocket, message: any): void {
+    switch (message.action) {
+      case 'subscribe':
+        this.subscribeToChannel(ws, message.channel);
+        break;
+      
+      case 'unsubscribe':
+        this.unsubscribeFromChannel(ws, message.channel);
+        break;
+      
+      case 'ping':
+        this.sendSafe(ws, { type: 'pong', timestamp: Date.now() });
+        break;
+      
+      default:
+        console.warn('⚠️ Unknown message action:', message.action);
+    }
+  }
+
+  public subscribeToChannel(ws: WebSocket, channelName: string): boolean {
+    if (!channelName) {
+      console.error('❌ No channel name provided for subscription');
+      return false;
+    }
+
+    // Remove from previous channel
+    this.unsubscribeFromAllChannels(ws);
+
+    // Add to new channel
+    if (!this.channels.has(channelName)) {
+      this.channels.set(channelName, new Set());
+    }
+
+    this.channels.get(channelName)!.add(ws);
+    this.clientChannels.set(ws, channelName);
+
+    console.log(`✅ Client subscribed to channel: ${channelName}`);
+    console.log(`📊 Channel stats: ${channelName} has ${this.channels.get(channelName)!.size} clients`);
+
+    // Confirm subscription to client
+    this.sendSafe(ws, {
+      type: 'subscription_confirmed',
+      channel: channelName,
+      timestamp: Date.now()
+    });
+
+    return true;
+  }
+
+  public unsubscribeFromChannel(ws: WebSocket, channelName: string): void {
+    if (this.channels.has(channelName)) {
+      this.channels.get(channelName)!.delete(ws);
+      if (this.channels.get(channelName)!.size === 0) {
+        this.channels.delete(channelName);
+      }
+    }
+    this.clientChannels.delete(ws);
+    console.log(`❌ Client unsubscribed from channel: ${channelName}`);
+  }
+
+  private unsubscribeFromAllChannels(ws: WebSocket): void {
+    const currentChannel = this.clientChannels.get(ws);
+    if (currentChannel) {
+      this.unsubscribeFromChannel(ws, currentChannel);
+    }
+  }
+
+  // CRITICAL: This broadcasts new tokens to subscribed clients
+  public broadcastToChannel(channelName: string, message: any): boolean {
+    const clients = this.channels.get(channelName);
+    
+    if (!clients || clients.size === 0) {
+      console.log(`📡 No clients connected to channel: ${channelName}`);
+      return false;
+    }
+
+    console.log(`📡 Broadcasting to channel ${channelName}: ${clients.size} clients`);
+    
+    let successCount = 0;
+    const deadClients: WebSocket[] = [];
+
+    clients.forEach(ws => {
+      if (ws.readyState === WebSocket.OPEN) {
+        if (this.sendSafe(ws, message)) {
+          successCount++;
+        }
+      } else {
+        deadClients.push(ws);
+      }
+    });
+
+    // Clean up dead connections
+    deadClients.forEach(ws => {
+      clients.delete(ws);
+      this.clientChannels.delete(ws);
+    });
+
+    console.log(`📊 Broadcast result: ${successCount}/${clients.size} clients reached`);
+    return successCount > 0;
+  }
+
+  private sendSafe(ws: WebSocket, data: any): boolean {
+    try {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(data));
+        return true;
+      }
+    } catch (error) {
+      console.error('💥 Failed to send message:', error);
+    }
+    return false;
+  }
+
+  public getChannelStats(): any {
+    const stats: Record<string, number> = {};
+    this.channels.forEach((clients, channel) => {
+      stats[channel] = clients.size;
+    });
+    return {
+      channels: stats,
+      totalClients: Array.from(this.channels.values()).reduce((sum, clients) => sum + clients.size, 0)
+    };
+  }
+}
+
+Step 2: Updated Token Broadcaster with Fixed Channel
+
+typescript
+// server/services/FixedTokenBroadcaster.ts
+import { WebSocketChannelManager } from './WebSocketChannelManager';
+
+export class FixedTokenBroadcaster {
+  private channelManager: WebSocketChannelManager;
+
+  constructor(channelManager: WebSocketChannelManager) {
+    this.channelManager = channelManager;
+  }
+
+  public broadcastNewToken(tokenData: any): boolean {
+    console.log(`🚀 Attempting to broadcast token: ${tokenData.symbol}`);
+
+    const message = {
+      type: 'new_token_launch',
+      token: tokenData,
+      timestamp: Date.now(),
+      priority: tokenData.priority || 'MEDIUM'
+    };
+
+    // Broadcast to the new_token channel specifically
+    const success = this.channelManager.broadcastToChannel('new_token', message);
+    
+    if (success) {
+      console.log(`✅ TOKEN BROADCAST SUCCESS: ${tokenData.symbol} sent to new_token channel`);
+    } else {
+      console.error(`❌ TOKEN BROADCAST FAILED: ${tokenData.symbol} - no subscribers to new_token channel`);
+      
+      // Log current channel stats for debugging
+      const stats = this.channelManager.getChannelStats();
+      console.log('📊 Current channel stats:', stats);
+    }
+
+    return success;
+  }
+
+  public broadcastToStats(data: any): boolean {
+    return this.channelManager.broadcastToChannel('stats', {
+      type: 'token_stats',
+      data,
+      timestamp: Date.now()
+    });
+  }
+
+  public broadcastAlert(alert: any): boolean {
+    return this.channelManager.broadcastToChannel('alerts', {
+      type: 'pump_alert',
+      alert,
+      timestamp: Date.now()
+    });
+  }
+}
+
+Step 3: Frontend WebSocket Client with Proper Subscription
+
+tsx
+// src/hooks/useNewTokenWebSocket.ts
+import { useState, useEffect, useRef } from 'react';
+
+export function useNewTokenWebSocket() {
+  const [tokens, setTokens] = useState([]);
+  const [connected, setConnected] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    connectToNewTokenChannel();
+    return () => {
+      disconnect();
+    };
+  }, []);
+
+  const connectToNewTokenChannel = () => {
+    try {
+      // Connect to WebSocket server
+      const wsUrl = process.env.NODE_ENV === 'production' 
+        ? 'wss://your-domain.com/ws'
+        : 'ws://localhost:5000/ws';
+        
+      console.log('🔌 Connecting to WebSocket for new tokens...');
+      wsRef.current = new WebSocket(wsUrl);
+
+      wsRef.current.onopen = () => {
+        console.log('✅ WebSocket connected');
+        setConnected(true);
+        
+        // CRITICAL: Subscribe to new_token channel
+        subscribeToNewTokens();
+      };
+
+      wsRef.current.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          handleWebSocketMessage(data);
+        } catch (error) {
+          console.error('❌ Error parsing WebSocket message:', error);
+        }
+      };
+
+      wsRef.current.onclose = () => {
+        console.log('❌ WebSocket disconnected');
+        setConnected(false);
+        setSubscribed(false);
+        
+        // Reconnect after 3 seconds
+        setTimeout(() => {
+          if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
+            connectToNewTokenChannel();
+          }
+        }, 3000);
+      };
+
+      wsRef.current.onerror = (error) => {
+        console.error('💥 WebSocket error:', error);
+        setConnected(false);
+        setSubscribed(false);
+      };
+
+    } catch (error) {
+      console.error('❌ Failed to create WebSocket connection:', error);
+    }
+  };
+
+  const subscribeToNewTokens = () => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      // Send subscription message to new_token channel
+      const subscriptionMessage = {
+        action: 'subscribe',
+        channel: 'new_token'
+      };
+      
+      console.log('📡 Subscribing to new_token channel...');
+      wsRef.current.send(JSON.stringify(subscriptionMessage));
+    }
+  };
+
+  const handleWebSocketMessage = (data: any) => {
+    console.log('📨 WebSocket message received:', data.type);
+
+    switch (data.type) {
+      case 'welcome':
+        console.log('👋 WebSocket welcome message:', data.message);
+        break;
+
+      case 'subscription_confirmed':
+        if (data.channel === 'new_token') {
+          console.log('✅ Successfully subscribed to new_token channel');
+          setSubscribed(true);
+        }
+        break;
+
+      case 'new_token_launch':
+        console.log('🚀 NEW TOKEN RECEIVED:', data.token.symbol);
+        
+        // Add new token to the list
+        setTokens(prevTokens => {
+          const newTokens = [data.token, ...prevTokens.slice(0, 49)]; // Keep last 50
+          return newTokens;
+        });
+        break;
+
+      default:
+        console.log('ℹ️ Unhandled message type:', data.type);
+    }
+  };
+
+  const disconnect = () => {
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    setConnected(false);
+    setSubscribed(false);
+  };
+
+  // Manual subscription retry
+  const retrySubscription = () => {
+    if (connected && !subscribed) {
+      subscribeToNewTokens();
+    }
+  };
+
+  return {
+    tokens,
+    connected,
+    subscribed,
+    retrySubscription,
+    disconnect
+  };
+}
+
+Step 4: Updated Server Integration
+
+typescript
+// server/index.ts
+import express from 'express';
+import http from 'http';
+import { WebSocketChannelManager } from './services/WebSocketChannelManager';
+import { FixedTokenBroadcaster } from './services/FixedTokenBroadcaster';
+import { UltraFreshMemecoinProcessor } from './services/UltraFreshMemecoinProcessor';
+
+const app = express();
+const server = http.createServer(app);
+
+// Initialize WebSocket with channel management
+const channelManager = new WebSocketChannelManager(server);
+const broadcaster = new FixedTokenBroadcaster(channelManager);
+const tokenProcessor = new UltraFreshMemecoinProcessor(broadcaster);
+
+async function startServer() {
+  console.log('🚀 Starting TX Sniper with FIXED WebSocket channels...');
+  
+  // Start token processing with fixed broadcaster
+  await tokenProcessor.start();
+  
+  // Add status endpoint
+  app.get('/api/status', (req, res) => {
+    const channelStats = channelManager.getChannelStats();
+    res.json({
+      websockets: channelStats.channels,
+      totalClients: channelStats.totalClients,
+      serverActive: true,
+      timestamp: Date.now()
+    });
+  });
+
+  const PORT = process.env.PORT || 5000;
+  server.listen(PORT, () => {
+    console.log(`✅ TX Sniper server running on port ${PORT}`);
+    console.log(`🔌 WebSocket channels: ws://localhost:${PORT}/ws`);
+    console.log('📡 Available channels: new_token, stats, alerts, paper_trading');
+  });
+}
+
+startServer().catch(console.error);
+
+Step 5: Frontend Component Integration
+
+tsx
+// src/components/NewTokenFeed.tsx
+import React from 'react';
+import { useNewTokenWebSocket } from '../hooks/useNewTokenWebSocket';
+
+export function NewTokenFeed() {
+  const { tokens, connected, subscribed, retrySubscription } = useNewTokenWebSocket();
+
+  return (
+    <div className="new-token-feed">
+      {/* Connection Status */}
+      <div className="connection-status">
+        <div className={`status-dot ${connected && subscribed ? 'connected' : 'disconnected'}`}></div>
+        <span>
+          {connected && subscribed ? '🔗 Connected to New Token Feed' : 
+           connected ? '⏳ Connecting to Channel...' : '❌ Disconnected'}
+        </span>
+        {connected && !subscribed && (
+          <button onClick={retrySubscription} className="retry-btn">
+            🔄 Retry Subscription
+          </button>
+        )}
+      </div>
+
+      {/* Token List */}
+      <div className="token-list">
+        <h2>🔥 Fresh Token Launches</h2>
+        {tokens.length === 0 ? (
+          <div className="no-tokens">
+            {subscribed ? '⏳ Waiting for fresh launches...' : '🔌 Connect to see new tokens'}
+          </div>
+        ) : (
+          tokens.map((token, index) => (
+            <div key={`${token.address}_${index}`} className={`token-card priority-${token.priority?.toLowerCase()}`}>
+              <div className="token-header">
+                <h3>{token.symbol}</h3>
+                <span className={`priority-badge ${token.priority?.toLowerCase()}`}>
+                  {token.priority === 'ULTRA' ? '🔥🔥🔥 ULTRA FRESH' :
+                   token.priority === 'HIGH' ? '🚀🚀 FRESH' : '🚀 NEW'}
+                </span>
+              </div>
+              <div className="token-details">
+                <div>Age: {token.ageFormatted}</div>
+                <div>Chain: {token.chain}</div>
+                <div>Risk: {token.riskScore}%</div>
+                {token.liquidity && <div>Liquidity: ${token.liquidity.toLocaleString()}</div>}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+Expected Results After Fix
+
+After implementing this fix, you'll see logs like:
+
+text
+🔌 New WebSocket connection established
+✅ Client subscribed to channel: new_token
+📊 Channel stats: new_token has 1 clients
+🚀 Attempting to broadcast token: 1DREAM
+📡 Broadcasting to channel new_token: 1 clients
+✅ TOKEN BROADCAST SUCCESS: 1DREAM sent to new_token channel
+🔥🔥🔥 ULTRA FRESH: eMDR (3.2m old) - PRIORITY TARGET!
+📊 Broadcast result: 1/1 clients reached
+
+Frontend will show:
+
+    ✅ 🔗 Connected to New Token Feed status
+
+    ✅ Fresh tokens appearing in real-time (1DREAM, eMDR, AKITA, etc.)
+
+    ✅ 🔥🔥🔥 ULTRA FRESH badges for <5 minute tokens
+
+    ✅ Age in real-time (3m 12s old, etc.)
+
+The key fixes:
+
+    Proper channel subscription - Client explicitly subscribes to new_token channel
+
+    Multi-channel support - Server manages separate channels properly
+
+    Subscription confirmation - Client knows when successfully subscribed
+
+    Auto-reconnection - Handles disconnects and re-subscribes
+
+    Debug logging - Shows exactly what's happening with subscriptions
+
+Your ultra-fresh tokens like 1DREAM, eMDR, AKITA will now reach your frontend within seconds! 🚀

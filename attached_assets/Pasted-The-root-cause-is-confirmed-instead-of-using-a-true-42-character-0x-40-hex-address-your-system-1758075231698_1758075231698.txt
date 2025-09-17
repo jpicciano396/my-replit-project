@@ -1,0 +1,82 @@
+The root cause is confirmed: instead of using a true 42-character (0x + 40 hex) address, your system uses code like Math.random().toString(16).substr(2, 40), which produces a string of length 12–13 hex digits—not a valid Ethereum address format. This is why the addresses look like 0xc1fd25035034d.
+The Right Way: Consistent, Valid Ethereum-style Addresses
+The Correct Approach
+
+A valid Ethereum address:
+
+    Is always 42 characters: 0x + 40 hex chars (20 bytes)
+
+    Example: 0x76eec8b18ea912fa73cbc8101b4a942b4f41b869
+
+    NEVER just take a few random hex digits: the output of Math.random() has low entropy and short length.
+
+Central Utility Function: ensureValidAddress
+
+typescript
+// utils/ensureValidAddress.ts
+
+import { randomBytes } from "crypto"; // In Node, or use window.crypto in browser
+
+export function ensureValidAddress(candidate?: string): string {
+  // Accepts a string, or generates a valid address
+  const regex = /^(0x)?[0-9a-fA-F]{40}$/;
+  if (candidate && regex.test(candidate.replace(/^0x/, ""))) {
+    // Already valid
+    return candidate.startsWith("0x") ? candidate : ("0x" + candidate);
+  }
+  // Generate a valid 20-byte hex, prefixed 0x
+  const bytes = randomBytes(20).toString("hex"); // Always 40 characters
+  return "0x" + bytes;
+}
+
+For browser-only: use window.crypto.getRandomValues(new Uint8Array(20)) and convert to hex.
+How to Patch Your Pipeline
+
+    Find every instance of:
+
+        Math.random().toString(16)
+
+        .substr(2, 40) or .substring(2, 42)
+
+        Any assignment to address: with a generated short string
+
+    Replace any such usage with:
+
+typescript
+address: ensureValidAddress(),
+
+    Or, to patch existing values:
+
+        typescript
+        address: ensureValidAddress(token.address),
+
+    Do this in these places:
+
+        Emergency/test token generators (especially EmergencyTokenProcessor, QueueIntegratedTokenProcessor)
+
+        All utility/factory/test-token code (server and optionally in dummy browser-side test data)
+
+        Double-check any code that filters, reformats, or displays addresses.
+
+    NEVER use Math.random() or string slice for an Ethereum address.
+
+Address Validation References
+
+    [Ethereum address basics: 0x + 40 hex, 20 bytes]
+
+Ethers.js validates and processes addresses using utility functions (e.g., ethers.utils.getAddress())
+Example of the Right Output
+
+json
+"address":"0x3eA3D5F1b65CB53Be842C88A5C8e5028Bf516e1B"
+"address":"0x36e908e8cefddf1bac4ebe78467fafcda3e1df2a"
+
+Summary Table
+BAD Pattern	Correct Fix
+Math.random().toString(16).substr(2, 40)	ensureValidAddress()
+substring(2, N) for address generation	ensureValidAddress()
+Short hex string for address	ensureValidAddress()
+
+Apply this in all generator, queue, and enrichment code, and NO token will have a truncated or non-Ethereum-format address again.
+
+Would you like a ready-to-paste search/replace script for your codebase, or help adapting this for browser vs Node?

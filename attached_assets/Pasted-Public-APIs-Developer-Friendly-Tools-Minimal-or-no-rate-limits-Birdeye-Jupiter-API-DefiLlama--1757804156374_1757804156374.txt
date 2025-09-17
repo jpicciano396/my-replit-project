@@ -1,0 +1,78 @@
+Public APIs & Developer-Friendly Tools (Minimal or no rate limits)
+
+Birdeye, Jupiter API, DefiLlama
+As mentioned on Reddit, users suggest these as solid alternatives to DEXScreener’s API:
+
+“Birdeye, Jupiter API, DefiLlama…” 
+Reddit
+
+Plus, a lesser-known option:
+“The solana vibe station api is really fast … Free to the public right now!” 
+Reddit
+
+Defined.fi
+A scalable DeFi data-streaming platform that supports custom APIs across multiple chains, designed for seamless developer access 
+SourceForge
++1
+.
+
+Tools for Real-Time Token Discovery & Analysis
+
+These platforms let you catch newly listed tokens, trending pairs, and on-chain activity—key for meme-coin sniping:
+
+DEXTools
+Offers "Live New Pairs" and "Big Swap Explorer" to track token activity as it happens 
+CoinLaunch
++1
+.
+
+Poocoin.app
+Focused on Binance Chain DEXs, this tool tracks real-time prices of newly launched tokens 
+CoinCodex
+.
+
+Dex.guru
+Multi-chain analytics and DEX aggregator; great for spotting whales, bots, and early movers 
+CoinLaunch
++1
+.
+
+DexCheck
+Reliable DEX tracking with features like whale-tracker, profit/loss tracking, and monitoring of successful traders 
+CoinCodex
+.
+
+Dextools.io
+Closely mirrors DEXScreener with filters for new tokens, liquidity, and contract warnings 
+CoinCodex
+.
+
+Broad DeFi Analytics & Data Visualization
+
+For ecosystem-level insights, visualizations, and chain-wide trends:
+
+DeFiLlama
+Top choice for aggregated DeFi metrics (TVL, chain breakdown, protocol data), though not token-specific 
+CoinCodex
++1
+.
+
+BubbleMaps (Bubblemaps)
+Visual mapping of token holder behavior and supply distribution—useful for spotting suspicious launches 
+defiprime.com
+.
+
+Parsec.finance
+Professional-grade analytics for AMM depth, token flows, interest rates, and NFT market trends 
+CoinCodex
++1
+.
+
+Bonus: Trade-Enabled Analytics Platforms
+
+If you want instant trading plus analytics:
+
+goodcryptoX
+Offers live token metrics, gem-sniper bot, and direct trading all from one dashboard (currently supporting Ethereum, Arbitrum, Base; Solana coming soon) 
+CoinLaunch
+.

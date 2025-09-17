@@ -1,0 +1,84 @@
+# pip install aiohttp aiolimiter cachetools
+import asyncio, time, hashlib
+from aiolimiter import AsyncLimiter
+from cachetools import TTLCache
+import aiohttp
+
+DEX_BASE = "https://api.dexscreener.com"
+# Per docs: 60 rpm on profiles/boosts; use 300 rpm as an upper bound elsewhere (and still honor 429s).
+limiter_profiles = AsyncLimiter(60, 60)     # 60 requests / 60 seconds
+limiter_default  = AsyncLimiter(300, 60)    # 300 requests / 60 seconds
+
+# Simple cache (avoid repeat calls)
+cache = TTLCache(maxsize=5000, ttl=30)  # 30s TTL — tune per your freshness needs
+
+def _cache_key(url, params=None):
+    key = url + "|" + str(sorted((params or {}).items()))
+    return hashlib.sha256(key.encode()).hexdigest()
+
+def _pick_limiter(url: str):
+    if "/token-profiles/" in url or "/token-boosts/" in url:
+        return limiter_profiles
+    return limiter_default
+
+async def _fetch_json(session, url, params=None, etag=None):
+    headers = {}
+    if etag:
+        headers["If-None-Match"] = etag
+    async with session.get(url, params=params, headers=headers, timeout=20) as r:
+        if r.status == 304:
+            return {"_from_cache": True}  # unchanged
+        if r.status == 429:
+            raise RuntimeError("RATE_LIMIT")
+        r.raise_for_status()
+        data = await r.json()
+        return data, r.headers.get("ETag")
+
+async def dex_get(session, path, params=None, max_retries=4):
+    url = f"{DEX_BASE}{path}"
+    key = _cache_key(url, params)
+    # Serve warm cache fast
+    if key in cache:
+        return cache[key]["data"]
+
+    limiter = _pick_limiter(url)
+    backoff = 0.8
+    etag = cache[key]["etag"] if key in cache else None
+
+    for attempt in range(max_retries):
+        async with limiter:
+            try:
+                result = await _fetch_json(session, url, params=params, etag=etag)
+                # If unchanged, return cached copy
+                if isinstance(result, dict) and result.get("_from_cache"):
+                    return cache[key]["data"]
+                data, new_etag = result
+                cache[key] = {"data": data, "etag": new_etag, "ts": time.time()}
+                return data
+            except RuntimeError as e:
+                if "RATE_LIMIT" in str(e) and attempt < max_retries - 1:
+                    await asyncio.sleep(backoff)
+                    backoff *= 2
+                else:
+                    raise
+
+# ---- Example usage ----
+async def main():
+    async with aiohttp.ClientSession() as session:
+        # 1) Safe call to latest token profiles (60 rpm budget)
+        profiles = await dex_get(session, "/token-profiles/latest/v1")
+        print("profiles count:", len(profiles.get("profiles", [])) if isinstance(profiles, dict) else "n/a")
+
+        # 2) Search new/trending pairs without hammering:
+        #    NOTE: Adjust params to your needs; this stays within limiter_default.
+        pairs = await dex_get(session, "/latest/dex/pairs", params={"limit": 50})
+        print("pairs keys:", pairs.keys() if isinstance(pairs, dict) else type(pairs))
+
+        # 3) If you have alternates, only for non-critical data:
+        # try:
+        #     alt = await jupiter_quote_or_birdeye_fallback(...)
+        # except Exception:
+        #     pass
+
+if __name__ == "__main__":
+    asyncio.run(main())

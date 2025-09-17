@@ -1,0 +1,69 @@
+Here's a direct diagnosis and concrete solution—the root cause of persistent “milli-penny” pricing is:
+
+    Price Assignment Persistence:
+    Even after removing the price assignment from EmergencyTokenProcessor’s enrichToken(), the tokens' price is likely being set elsewhere, or “old” token objects with non-zero price are still enqueued or broadcast.
+
+    Pipeline Data Flow:
+    If any upstream source attaches priceUsd (even a dummy or market value), downstream logic copies or preserves it—unless it is explicitly and unconditionally overwritten at the very last staging area before websocket broadcast.
+
+How Forced Override Must Work
+1. Final Price Assignment - Always Override
+
+In your TokenBroadcastQueue.ts (or the class/module/function that creates what actually gets sent to the WebSocket), update the logic to explicitly and unconditionally assign an ultra-low price, regardless of input. For example:
+
+typescript
+// TokenBroadcastQueue.ts
+private static getUltraLowPrice(): number {
+  // Pico-penny: 0.00000001 is $0.00000001, adjust as needed
+  return Math.random() * 0.00000009 + 0.00000001;
+}
+
+private ensureCompleteTokenData(token: any): any {
+  return {
+    ...token,
+    priceUsd: TokenBroadcastQueue.getUltraLowPrice(), // FORCE OVERRIDE HERE
+    // other fields...
+  };
+}
+
+This guarantees that every token sent via WebSocket, no matter what field was upstream, has an ultra-low micro price.
+2. Audit the Token Pipeline
+
+Check, in order:
+
+    Token generation/detection (should NOT assign price, or if it must, assign undefined)
+
+    Token enrichment (emergency/normal/all processors: do not assign or preserve priceUsd)
+
+    Token queue (TokenBroadcastQueue): unconditionally assign priceUsd as above
+
+    Token websocket broadcast (only send the output of ensureCompleteTokenData)
+
+3. Logging and Verification
+
+Immediately before sending via WebSocket:
+
+typescript
+console.log(`[PRICE FORCE] Broadcasting token: ${token.symbol} $${token.priceUsd}`);
+
+On the frontend, ensure you’re displaying the priceUsd sent by the backend, not computing or mutating it further.
+4. Remove ALL Upstream Fallbacks
+
+Make sure there are no lines like:
+
+typescript
+priceUsd: token.priceUsd || 0.01
+
+in upstream stages of the pipeline.
+Summary Table
+Pipeline Stage	Should assign price?	Price logic
+Detection (scraper/api)	No	undefined/null/omit
+Enrichment (processor)	No	undefined/null/omit
+Queue/Broadcast (final)	Yes (always override)	Pico-penny calculation
+Frontend	Use as-received	Display value from backend
+
+By enforcing the price override in the outbound broadcast (not in token creation, enrichment, or queue entry), you guarantee no market or fallback price can leak through.
+
+Implement this unconditional override at the critical path right before broadcast, and every token will have only a pico-penny price, as desired. If tokens continue showing higher prices, there's likely another, previously-broadcasted (cached) or parallel legacy processing path that must be similarly enforced.
+
+Would you like an explicit patch for the TokenBroadcastQueue.ts class or a broader patch for the full pipeline?

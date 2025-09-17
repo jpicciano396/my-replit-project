@@ -1,0 +1,116 @@
+// dynamicPriceVolatilityBridge.ts - EMERGENCY ADAPTER FIX
+import { liveTokenDataBridge } from './liveTokenDataBridge';
+
+interface EnhancedPriceData {
+  price: number;
+  liquidity: number;
+  volume: number;
+  volatility: {
+    '1m': { value: number; trend: string };
+    '5m': { value: number; trend: string };
+    '1h': { value: number; trend: string };
+  };
+  riskHealth: string;
+  timestamp: number;
+  momentum?: string;
+  activityScore?: number;
+}
+
+interface LiveTokenData {
+  price: number;
+  liquidity: number;
+  volume: number;
+  volatility_1m: number;
+  volatility_5m: number;
+  volatility_1h: number;
+  volatility_trend: string;
+  liquidity_health: string;
+  timestamp: number;
+  momentum?: string;
+  activity_score?: number;
+}
+
+/**
+ * EMERGENCY: Map LiveTokenData to EnhancedPriceData format
+ */
+function mapLiveToEnhanced(data: LiveTokenData): EnhancedPriceData {
+  return {
+    price: data.price || 0,
+    liquidity: data.liquidity || 0,
+    volume: data.volume || 0,
+    volatility: {
+      '1m': { 
+        value: data.volatility_1m || 0, 
+        trend: data.volatility_trend || 'stable' 
+      },
+      '5m': { 
+        value: data.volatility_5m || 0, 
+        trend: data.volatility_trend || 'stable' 
+      },
+      '1h': { 
+        value: data.volatility_1h || 0, 
+        trend: data.volatility_trend || 'stable' 
+      }
+    },
+    riskHealth: data.liquidity_health || 'unknown',
+    timestamp: data.timestamp || Date.now(),
+    momentum: data.momentum || 'neutral',
+    activityScore: data.activity_score || 0
+  };
+}
+
+export const dynamicPriceVolatilityBridge = {
+  /**
+   * MAIN METHOD: Delegate to liveTokenDataBridge
+   */
+  async fetchEnhancedTokenData(tokenAddress: string, options?: any): Promise<EnhancedPriceData | null> {
+    try {
+      console.log(`🔄 Fetching data for ${tokenAddress.substring(0, 8)} via adapter...`);
+      
+      // Delegate to working liveTokenDataBridge
+      const liveData = await liveTokenDataBridge.getEnhancedTokenData(tokenAddress, options);
+      
+      if (!liveData) {
+        console.warn(`⚠️ No live data for ${tokenAddress}`);
+        return null;
+      }
+
+      // Map to legacy format
+      const enhancedData = mapLiveToEnhanced(liveData);
+      
+      console.log(`✅ Data fetched: ${tokenAddress.substring(0, 8)} - $${enhancedData.price.toFixed(8)} | Liq: $${enhancedData.liquidity.toLocaleString()}`);
+      
+      return enhancedData;
+      
+    } catch (error) {
+      console.error(`❌ Adapter error for ${tokenAddress}:`, error);
+      return null;
+    }
+  },
+
+  /**
+   * DISABLED: Remove Python execution completely
+   */
+  executePythonScript(): null {
+    console.warn('🚫 executePythonScript DISABLED - using liveTokenDataBridge only');
+    return null;
+  },
+
+  /**
+   * Token management via adapter
+   */
+  addToken(tokenAddress: string): void {
+    liveTokenDataBridge.addTokenToTracking(tokenAddress);
+    console.log(`➕ Token added via adapter: ${tokenAddress.substring(0, 8)}`);
+  },
+
+  /**
+   * Start background poller via adapter
+   */
+  startBackgroundPoller(): void {
+    liveTokenDataBridge.startBackgroundPoller();
+    console.log('🚀 Background poller started via adapter');
+  }
+};
+
+// NO "Volatility Bridge" messages - only adapter success logs

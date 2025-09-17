@@ -1,0 +1,210 @@
+Critical Debug Fix - Token Validation & Alert System
+
+You've identified the exact issue! Tokens with excellent data are being marked as 0% potential because the validation system has critical bugs. Here's the comprehensive fix:
+🔍 Root Cause Analysis
+
+The Core Problem:
+
+    validateTokenData isn't being called correctly or data is corrupted before validation
+
+    Tokens like HTOAD ($13,364 liquidity, $941 volume) should pass validation but don't
+
+    Alert system fires -100% loss alerts on invalid data transitions
+
+🚀 Enhanced TokenAnalyzer with Debug Logging
+
+typescript
+// tokenAnalyzer.ts - Enhanced with comprehensive debugging
+export class TokenAnalyzer {
+  private logger = new Logger('TokenAnalyzer');
+
+  async analyzeToken(tokenData: any): Promise<AnalysisResult> {
+    this.logger.info(`🔍 Starting analysis for ${tokenData?.address || 'UNKNOWN'}`);
+    
+    // CRITICAL: Add comprehensive logging before validation
+    this.logger.info(`📊 Raw data received:`, {
+      address: tokenData?.address,
+      price: tokenData?.price,
+      priceType: typeof tokenData?.price,
+      liquidity: tokenData?.liquidity,
+      liquidityType: typeof tokenData?.liquidity,
+      volume: tokenData?.volume24h || tokenData?.volume,
+      volumeType: typeof (tokenData?.volume24h || tokenData?.volume),
+      rawDataKeys: Object.keys(tokenData || {})
+    });
+
+    // Enhanced validation with detailed logging
+    const validationResult = this.validateTokenDataEnhanced(tokenData);
+    
+    if (!validationResult.isValid) {
+      this.logger.error(`❌ Validation failed for ${tokenData?.address}:`, validationResult.issues);
+      return {
+        success: false,
+        potential: 0,
+        riskScore: 100,
+        reasoning: `Validation failed: ${validationResult.issues.join(', ')}`,
+        confidence: 0
+      };
+    }
+
+    this.logger.success(`✅ Validation passed for ${tokenData.address}`);
+    
+    // Continue with AI analysis
+    return await this.performAIAnalysis(tokenData);
+  }
+
+  private validateTokenDataEnhanced(data: any): ValidationResult {
+    const issues: string[] = [];
+    const warnings: string[] = [];
+
+    this.logger.debug('🔬 Starting enhanced validation...');
+
+    // Check if data exists
+    if (!data) {
+      issues.push('No token data provided');
+      return { isValid: false, issues, warnings };
+    }
+
+    // Check address
+    if (!data.address || typeof data.address !== 'string') {
+      issues.push('Invalid or missing address');
+    }
+
+    // Enhanced price validation
+    const price = this.extractPrice(data);
+    this.logger.debug(`💰 Price extraction result: ${price} (from: ${JSON.stringify({
+      price: data.price,
+      priceUsd: data.priceUsd,
+      currentPrice: data.currentPrice
+    })})`);
+
+    if (!this.isValidPrice(price)) {
+      issues.push(`Invalid price: ${price} (type: ${typeof price})`);
+    } else if (price < 0.000000000001) {
+      warnings.push(`Very small price: ${price}`);
+    }
+
+    // Enhanced liquidity validation  
+    const liquidity = this.extractLiquidity(data);
+    this.logger.debug(`🏊 Liquidity extraction result: ${liquidity} (from: ${JSON.stringify({
+      liquidity: data.liquidity,
+      liquidityUsd: data.liquidityUsd,
+      liquidityUSD: data.liquidityUSD
+    })})`);
+
+    if (!this.isValidLiquidity(liquidity)) {
+      issues.push(`Invalid liquidity: ${liquidity} (type: ${typeof liquidity})`);
+    } else if (liquidity < 1000) {
+      warnings.push(`Low liquidity: $${liquidity}`);
+    }
+
+    // Enhanced volume validation
+    const volume = this.extractVolume(data);
+    this.logger.debug(`📈 Volume extraction result: ${volume} (from: ${JSON.stringify({
+      volume: data.volume,
+      volume24h: data.volume24h,
+      volumeUsd: data.volumeUsd
+    })})`);
+
+    if (!this.isValidVolume(volume)) {
+      issues.push(`Invalid volume: ${volume} (type: ${typeof volume})`);
+    } else if (volume < 100) {
+      warnings.push(`Low volume: $${volume}`);
+    }
+
+    // Data freshness check
+    const timestamp = data.timestamp || data.lastUpdated || Date.now();
+    const age = Date.now() - timestamp;
+    if (age > 300000) { // 5 minutes
+      warnings.push(`Stale data: ${Math.round(age/1000)}s old`);
+    }
+
+    const isValid = issues.length === 0;
+    
+    if (warnings.length > 0) {
+      this.logger.warn(`⚠️ Validation warnings for ${data.address}:`, warnings);
+    }
+
+    return {
+      isValid,
+      issues,
+      warnings,
+      extractedData: {
+        price,
+        liquidity, 
+        volume,
+        address: data.address
+      }
+    };
+  }
+
+  private extractPrice(data: any): number {
+    // Try multiple price fields in order of preference
+    const priceFields = ['price', 'priceUsd', 'currentPrice', 'priceUSD'];
+    
+    for (const field of priceFields) {
+      const value = data[field];
+      if (value != null && !isNaN(Number(value)) && Number(value) > 0) {
+        return Number(value);
+      }
+    }
+    
+    return 0;
+  }
+
+  private extractLiquidity(data: any): number {
+    // Try multiple liquidity fields
+    const liquidityFields = ['liquidity', 'liquidityUsd', 'liquidityUSD', 'totalLiquidity'];
+    
+    for (const field of liquidityFields) {
+      const value = data[field];
+      if (value != null && !isNaN(Number(value)) && Number(value) > 0) {
+        return Number(value);
+      }
+    }
+    
+    return 0;
+  }
+
+  private extractVolume(data: any): number {
+    // Try multiple volume fields
+    const volumeFields = ['volume24h', 'volume', 'volumeUsd', 'volume24hUSD', 'dailyVolume'];
+    
+    for (const field of volumeFields) {
+      const value = data[field];
+      if (value != null && !isNaN(Number(value)) && Number(value) > 0) {
+        return Number(value);
+      }
+    }
+    
+    return 0;
+  }
+
+  private isValidPrice(price: number): boolean {
+    return typeof price === 'number' && 
+           !isNaN(price) && 
+           isFinite(price) && 
+           price > 0;
+  }
+
+  private isValidLiquidity(liquidity: number): boolean {
+    return typeof liquidity === 'number' && 
+           !isNaN(liquidity) && 
+           isFinite(liquidity) && 
+           liquidity > 0;
+  }
+
+  private isValidVolume(volume: number): boolean {
+    return typeof volume === 'number' && 
+           !isNaN(volume) && 
+           isFinite(volume) && 
+           volume >= 0; // Volume can be 0
+  }
+
+  private async performAIAnalysis(tokenData: any): Promise<AnalysisResult> {
+    try {
+      this.logger.info(`🤖 Starting AI analysis for ${tokenData.address}`);
+      
+      // Extract validated data
+      const price = this.extractPrice(tokenData);
+      const liquidity = this

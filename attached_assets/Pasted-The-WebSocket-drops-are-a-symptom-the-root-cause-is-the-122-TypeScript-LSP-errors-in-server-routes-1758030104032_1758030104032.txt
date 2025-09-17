@@ -1,0 +1,130 @@
+The WebSocket drops are a symptom; the root cause is the ​122 TypeScript/LSP errors in server/routes.ts that prevent the file from compiling, so the WS upgrade handler you wrote never actually runs.
+
+Below is a practical plan to zero-out those errors and get WS back online. It’s written so you can paste each step into Replit and watch the error-count fall instead of chasing dozens of red squiggles at once.
+1 Start with a clean compiler
+
+bash
+# Replit console
+npm i -D typescript @types/express @types/ws ts-node-dev
+npx tsc --init --rootDir src --outDir build --esModuleInterop
+
+Why? A fresh tsconfig.json that matches your folder layout lets the LSP show only real coding mistakes, not config noise.
+2 Isolate the WebSocket code
+
+Create src/ws.ts:
+
+ts
+import http                   from "http";
+import { WebSocketServer }    from "ws";
+import type { Request }       from "express";
+
+export function attachWS(server: http.Server) {
+  const wss = new WebSocketServer({ noServer: true });
+
+  /* upgrade gate ­- only /ws accepted */
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/ws") return socket.destroy();
+    wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
+  });
+
+  wss.on("connection", (ws, _req) => {
+    ws.isAlive = true;
+
+    ws.on("pong", () => (ws.isAlive = true));
+    ws.on("message", msg => console.log("WS ►", msg.toString()));
+    ws.on("error",   err => console.error("WS error", err));
+  });
+
+  /* heartbeat */
+  const iv = setInterval(() => {
+    wss.clients.forEach(client => {
+      if (!client.isAlive) return client.terminate();
+      client.isAlive = false;
+      client.ping();
+    });
+  }, 15_000);
+
+  wss.on("close", () => clearInterval(iv));
+  return wss;
+}
+
+No imports → no LSP errors in this file.
+3 Shrink routes.ts to HTTP-only
+
+ts
+import express, { Request, Response, NextFunction } from "express";
+import { attachWS } from "./ws";
+
+const router = express.Router();
+
+/* sample JSON route */
+router.post("/api/tokens", (req: Request, res: Response, next: NextFunction) => {
+  try {
+    // …your logic…
+    res.status(200).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default function mount(app: express.Express, server: import("http").Server) {
+  app.use(express.json());
+  app.use(router);
+
+  /* 404 fall-through */
+  app.use((_req, res) => res.status(404).json({ error: "Not found" }));
+
+  /* centralized error handler */
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    console.error(err);
+    res.status(500).json({ error: "Server error" });
+  });
+
+  /* plug in WebSockets */
+  attachWS(server);
+}
+
+Only one export and a few typed callbacks remain—most of the 122 LSP complaints disappear here.
+4 Minimal bootstrap
+
+src/index.ts
+
+ts
+import http    from "http";
+import express from "express";
+import mount   from "./routes";
+
+const app    = express();
+const server = http.createServer(app);
+
+mount(app, server);
+
+const PORT = process.env.PORT ?? 8080;
+server.listen(PORT, () => console.log(`HTTP ➜ :${PORT}   WS ➜ ws://localhost:${PORT}/ws`));
+
+5 Compile once—then watch WS stay alive
+
+bash
+# Replit console
+npx tsc --noEmit        # should print “0 errors”
+npm run dev             # or ts-node-dev src/index.ts
+
+Open DevTools → Network → WS.
+You should see:
+
+text
+101 Switching Protocols
+<-- Ping-Pong every 15 s
+
+No more 1005/1006 disconnects.
+Why this fixes the disconnections
+
+    TypeScript now compiles, so server/routes.ts actually exports a function instead of crashing the module loader.
+
+    The WS upgrade handler (attachWS) is guaranteed to run because it lives in its own file with zero circular-import risk.
+
+    A heartbeat keeps proxies from culling the idle socket.
+
+    Centralized error middleware catches any throw so the process doesn’t exit—your old build died silently, dropping every new connection.
+
+You can now grow the router and WS logic confidently; any new LSP errors will surface immediately, long before they manifest as mysterious 1005/1006 codes in production.

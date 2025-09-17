@@ -1,0 +1,93 @@
+1005/1006 happens when the TCP connection drops before the WebSocket handshake finishes or before the first Ping/Pong keeps the link alive.
+Fixes come in three layers; walk through them in order.
+1 — Verify the handshake really completes
+
+    Attach a packet sniffer (sudo tcpdump -A -s0 port 8080) or Browser DevTools → Network → “WS”.
+
+    Make sure you see the client send
+
+text
+GET /ws HTTP/1.1
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: ...
+
+and that the server responds 101 Switching Protocols with
+
+    text
+    Upgrade: websocket
+    Connection: Upgrade
+    Sec-WebSocket-Accept: ...
+
+    Any middleware (CORS, body-parser, compression) that writes to the response before the upgrade will corrupt the handshake. Move your wss.handleUpgrade() call to the very top of the server/routes.ts chain or create a dedicated HTTP server just for WS.
+
+ts
+// server/routes.ts (excerpt)
+const server = http.createServer(app);           // normal REST routes
+
+const wss = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+  if (req.url !== "/ws") return socket.destroy();   // allow only /ws
+
+  wss.handleUpgrade(req, socket, head, ws => {
+    wss.emit("connection", ws, req);
+  });
+});
+
+2 — Add a heartbeat so proxies don’t kill the idle socket
+
+Many CDNs, cloud load-balancers and even local firewalls cull “silent” sockets after 15–30 s.
+Ping every 15 s; drop peers that don’t Pong in 10 s.
+
+ts
+import { WebSocketServer } from "ws";
+
+function heartbeat() { this.isAlive = true; }
+
+export function makeWSS(server: http.Server) {
+  const wss = new WebSocketServer({ server });
+
+  wss.on("connection", ws => {
+    ws.isAlive = true;
+    ws.on("pong", heartbeat);
+
+    ws.on("message", msg => { /* your logic */ });
+    ws.on("error",  err => console.error("ws error", err));
+  });
+
+  // ping loop
+  const iv = setInterval(() => {
+    wss.clients.forEach(ws => {
+      if (!ws.isAlive) return ws.terminate();
+      ws.isAlive = false;
+      ws.ping();
+    });
+  }, 15_000);
+
+  wss.on("close", () => clearInterval(iv));
+  return wss;
+}
+
+3 — Eliminate port and proxy conflicts
+
+    Ensure one process is bound to each port.
+
+    If you front the app with Nginx/Traefik/ELB, add:
+
+text
+proxy_http_version 1.1;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+proxy_read_timeout  60s;   # or longer than your ping interval
+
+    For Cloudflare/Netlify/Heroku set “WebSockets → ON” and raise timeouts.
+
+Quick checklist
+✔	Item	Why
+✅	101 handshake appears in DevTools	proves headers untouched
+✅	No middleware runs before handleUpgrade	prevents body writes
+✅	Ping every 15 s / terminate on missed Pong	defeats idle-timeout proxies
+✅	Reverse proxy forwards Upgrade & keeps read_timeout > ping interval	keeps tunnel open
+✅	Server & WS don’t share a port with another process	avoids RST clashes
+
+Once you apply those three layers, the 1005/1006 “immediate close” errors disappear and the WebSocket stays up indefinitely.

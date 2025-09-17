@@ -1,0 +1,688 @@
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TokenSniper - Memecoin Launch Monitor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+    tailwind.config = {
+        theme: {
+            extend: {
+                borderRadius: {
+                    lg: "var(--radius)",
+                    md: "calc(var(--radius) - 2px)",
+                    sm: "calc(var(--radius) - 4px)",
+                },
+                colors: {
+                    background: "var(--background)",
+                    foreground: "var(--foreground)",
+                    card: {
+                        DEFAULT: "var(--card)",
+                        foreground: "var(--card-foreground)",
+                    },
+                    popover: {
+                        DEFAULT: "var(--popover)",
+                        foreground: "var(--popover-foreground)",
+                    },
+                    primary: {
+                        DEFAULT: "var(--primary)",
+                        foreground: "var(--primary-foreground)",
+                    },
+                    secondary: {
+                        DEFAULT: "var(--secondary)",
+                        foreground: "var(--secondary-foreground)",
+                    },
+                    muted: {
+                        DEFAULT: "var(--muted)",
+                        foreground: "var(--muted-foreground)",
+                    },
+                    accent: {
+                        DEFAULT: "var(--accent)",
+                        foreground: "var(--accent-foreground)",
+                    },
+                    destructive: {
+                        DEFAULT: "var(--destructive)",
+                        foreground: "var(--destructive-foreground)",
+                    },
+                    border: "var(--border)",
+                    input: "var(--input)",
+                    ring: "var(--ring)",
+                    chart: {
+                        "1": "var(--chart-1)",
+                        "2": "var(--chart-2)",
+                        "3": "var(--chart-3)",
+                        "4": "var(--chart-4)",
+                        "5": "var(--chart-5)",
+                    }
+                },
+                fontFamily: {
+                    sans: ["var(--font-sans)"],
+                    serif: ["var(--font-serif)"],
+                    mono: ["var(--font-mono)"],
+                }
+            },
+        }
+    };
+    </script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --radius: 0.5rem;
+            --background: hsl(220 13% 6%);
+            --foreground: hsl(220 9% 95%);
+            --card: hsl(220 13% 10%);
+            --card-foreground: hsl(220 9% 95%);
+            --popover: hsl(220 13% 10%);
+            --popover-foreground: hsl(220 9% 95%);
+            --primary: hsl(193 76% 54%);
+            --primary-foreground: hsl(220 13% 6%);
+            --secondary: hsl(220 13% 18%);
+            --secondary-foreground: hsl(220 9% 95%);
+            --muted: hsl(220 13% 15%);
+            --muted-foreground: hsl(220 9% 65%);
+            --accent: hsl(47 96% 53%);
+            --accent-foreground: hsl(220 13% 6%);
+            --destructive: hsl(0 62% 56%);
+            --destructive-foreground: hsl(220 9% 95%);
+            --border: hsl(220 13% 18%);
+            --input: hsl(220 13% 18%);
+            --ring: hsl(193 76% 54%);
+            --chart-1: hsl(173 58% 39%);
+            --chart-2: hsl(43 74% 66%);
+            --chart-3: hsl(197 37% 24%);
+            --chart-4: hsl(27 87% 67%);
+            --chart-5: hsl(12 76% 61%);
+            --font-sans: 'Inter', sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+        }
+        
+        body {
+            font-family: var(--font-sans);
+            background: var(--background);
+            color: var(--foreground);
+        }
+        
+        .animate-pulse-slow {
+            animation: pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        
+        .gradient-text {
+            background: linear-gradient(45deg, hsl(193 76% 54%), hsl(47 96% 53%));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .status-indicator {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 8px;
+        }
+
+        .status-live { background-color: hsl(173 58% 39%); }
+        .status-warning { background-color: hsl(47 96% 53%); }
+        .status-danger { background-color: hsl(0 62% 56%); }
+
+        .crypto-mono {
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .data-cell {
+            padding: 0.5rem;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .hover-row:hover {
+            background-color: hsl(220 13% 12%);
+            transition: background-color 0.15s ease-in-out;
+        }
+
+        .card-glow {
+            box-shadow: 0 0 0 1px hsl(220 13% 18%), 0 4px 6px -1px rgba(0, 0, 0, 0.3);
+        }
+
+        .pulse-ring {
+            animation: pulse-ring 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+
+        @keyframes pulse-ring {
+            0% {
+                transform: scale(0.8);
+                opacity: 1;
+            }
+            50% {
+                transform: scale(1.1);
+                opacity: 0.7;
+            }
+            100% {
+                transform: scale(1.4);
+                opacity: 0;
+            }
+        }
+    </style>
+</head>
+<body class="bg-background text-foreground">
+    <!-- @COMPONENT: MainLayout -->
+    <div class="flex h-screen overflow-hidden">
+        <!-- @COMPONENT: Sidebar -->
+        <div class="w-64 bg-card border-r border-border flex flex-col">
+            <!-- Logo & Brand -->
+            <div class="p-6 border-b border-border">
+                <div class="flex items-center space-x-3">
+                    <div class="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
+                        <i class="fas fa-crosshairs text-primary-foreground text-sm"></i>
+                    </div>
+                    <h1 class="text-xl font-bold gradient-text">TokenSniper</h1>
+                </div>
+                <p class="text-muted-foreground text-sm mt-1">Memecoin Launch Monitor</p>
+            </div>
+
+            <!-- Navigation -->
+            <nav class="flex-1 p-4 space-y-2">
+                <a href="#" class="flex items-center space-x-3 p-3 rounded-lg bg-primary text-primary-foreground">
+                    <i class="fas fa-radar-dish w-4"></i>
+                    <span>Live Scanner</span>
+                </a>
+                <a href="#" class="flex items-center space-x-3 p-3 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                    <i class="fas fa-chart-line w-4"></i>
+                    <span>Analytics</span>
+                </a>
+                <a href="#" class="flex items-center space-x-3 p-3 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                    <i class="fas fa-shield-alt w-4"></i>
+                    <span>Security Check</span>
+                </a>
+                <a href="#" class="flex items-center space-x-3 p-3 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                    <i class="fas fa-bell w-4"></i>
+                    <span>Alerts</span>
+                </a>
+                <a href="#" class="flex items-center space-x-3 p-3 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                    <i class="fas fa-cog w-4"></i>
+                    <span>Settings</span>
+                </a>
+            </nav>
+
+            <!-- Connection Status -->
+            <div class="p-4 border-t border-border">
+                <div class="space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-sm text-muted-foreground">Blockchain Status</span>
+                    </div>
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center">
+                                <span class="status-indicator status-live"></span>
+                                <span class="text-xs">Ethereum</span>
+                            </div>
+                            <span class="text-xs crypto-mono text-chart-1">12ms</span>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center">
+                                <span class="status-indicator status-live"></span>
+                                <span class="text-xs">BSC</span>
+                            </div>
+                            <span class="text-xs crypto-mono text-chart-1">8ms</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <!-- @END_COMPONENT: Sidebar -->
+
+        <!-- Main Content -->
+        <div class="flex-1 flex flex-col overflow-hidden">
+            <!-- @COMPONENT: Header -->
+            <header class="h-16 bg-card border-b border-border flex items-center justify-between px-6">
+                <div class="flex items-center space-x-4">
+                    <h2 class="text-lg font-semibold">Real-Time Token Scanner</h2>
+                    <div class="flex items-center space-x-2">
+                        <div class="relative">
+                            <div class="w-3 h-3 bg-chart-1 rounded-full pulse-ring"></div>
+                            <div class="absolute inset-0 w-3 h-3 bg-chart-1 rounded-full"></div>
+                        </div>
+                        <span class="text-sm text-chart-1 font-medium">Live Scanning</span>
+                    </div>
+                </div>
+                
+                <div class="flex items-center space-x-4">
+                    <!-- Quick Stats -->
+                    <div class="flex items-center space-x-4">
+                        <div class="text-center">
+                            <div class="text-sm font-semibold crypto-mono" data-bind="stats.tokensScanned">1,247</div>
+                            <div class="text-xs text-muted-foreground">Scanned</div>
+                        </div>
+                        <div class="text-center">
+                            <div class="text-sm font-semibold crypto-mono text-chart-1" data-bind="stats.alertsTriggered">23</div>
+                            <div class="text-xs text-muted-foreground">Alerts</div>
+                        </div>
+                        <div class="text-center">
+                            <div class="text-sm font-semibold crypto-mono text-accent" data-bind="stats.profitableDetected">7</div>
+                            <div class="text-xs text-muted-foreground">High Potential</div>
+                        </div>
+                    </div>
+                    
+                    <!-- Controls -->
+                    <div class="flex items-center space-x-2">
+                        <button class="px-3 py-2 bg-secondary text-secondary-foreground rounded-lg text-sm hover:bg-secondary/80 transition-colors">
+                            <i class="fas fa-filter mr-2"></i>
+                            Filters
+                        </button>
+                        <button class="px-3 py-2 bg-primary text-primary-foreground rounded-lg text-sm hover:bg-primary/90 transition-colors">
+                            <i class="fas fa-pause mr-2"></i>
+                            Pause
+                        </button>
+                    </div>
+                </div>
+            </header>
+            <!-- @END_COMPONENT: Header -->
+
+            <!-- Main Dashboard -->
+            <main class="flex-1 overflow-hidden p-6">
+                <div class="grid grid-cols-12 gap-6 h-full">
+                    <!-- Token Feed -->
+                    <div class="col-span-8 bg-card rounded-lg card-glow overflow-hidden">
+                        <div class="p-4 border-b border-border">
+                            <div class="flex items-center justify-between">
+                                <h3 class="text-lg font-semibold">New Token Launches</h3>
+                                <div class="flex items-center space-x-2">
+                                    <span class="text-xs text-muted-foreground">Last update: 2s ago</span>
+                                    <div class="w-2 h-2 bg-chart-1 rounded-full animate-pulse"></div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="overflow-auto h-full">
+                            <!-- Table Header -->
+                            <div class="grid grid-cols-12 gap-2 p-4 text-xs font-medium text-muted-foreground border-b border-border sticky top-0 bg-card">
+                                <div class="col-span-3">Token</div>
+                                <div class="col-span-2">Price</div>
+                                <div class="col-span-2">Liquidity</div>
+                                <div class="col-span-2">Risk Score</div>
+                                <div class="col-span-2">Potential</div>
+                                <div class="col-span-1">Actions</div>
+                            </div>
+                            
+                            <!-- @MAP: newTokens.map(token => ( -->
+                            <!-- Token Row 1 - High Potential -->
+                            <div class="grid grid-cols-12 gap-2 p-4 hover-row border-b border-border/50" data-mock="true">
+                                <div class="col-span-3">
+                                    <div class="flex items-center space-x-3">
+                                        <div class="w-8 h-8 bg-gradient-to-r from-accent to-primary rounded-full flex items-center justify-center">
+                                            <span class="text-xs font-bold text-background">🚀</span>
+                                        </div>
+                                        <div>
+                                            <div class="font-medium text-sm" data-bind="token.name">RocketCoin</div>
+                                            <div class="text-xs text-muted-foreground crypto-mono" data-bind="token.symbol">ROCKET</div>
+                                            <div class="text-xs text-muted-foreground">2m ago</div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono font-medium text-sm" data-bind="token.price">$0.0000012</div>
+                                    <div class="text-xs text-chart-1">+2,340%</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono text-sm" data-bind="token.liquidity">$45.2K</div>
+                                    <div class="text-xs text-muted-foreground">ETH/ROCKET</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-2">
+                                        <div class="w-12 bg-muted rounded-full h-2">
+                                            <div class="w-2/12 bg-chart-1 h-2 rounded-full"></div>
+                                        </div>
+                                        <span class="text-xs text-chart-1">Low</span>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-1">
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                    </div>
+                                    <div class="text-xs text-accent">High</div>
+                                </div>
+                                <div class="col-span-1">
+                                    <button class="w-6 h-6 bg-primary text-primary-foreground rounded text-xs hover:bg-primary/90 transition-colors" data-event="click:analyzeToken">
+                                        <i class="fas fa-search"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Token Row 2 - Medium Risk -->
+                            <div class="grid grid-cols-12 gap-2 p-4 hover-row border-b border-border/50" data-mock="true">
+                                <div class="col-span-3">
+                                    <div class="flex items-center space-x-3">
+                                        <div class="w-8 h-8 bg-gradient-to-r from-blue-500 to-purple-500 rounded-full flex items-center justify-center">
+                                            <span class="text-xs font-bold text-white">🌙</span>
+                                        </div>
+                                        <div>
+                                            <div class="font-medium text-sm" data-bind="token.name">MoonDoge</div>
+                                            <div class="text-xs text-muted-foreground crypto-mono" data-bind="token.symbol">MDOGE</div>
+                                            <div class="text-xs text-muted-foreground">5m ago</div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono font-medium text-sm" data-bind="token.price">$0.0000008</div>
+                                    <div class="text-xs text-chart-2">+156%</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono text-sm" data-bind="token.liquidity">$12.8K</div>
+                                    <div class="text-xs text-muted-foreground">BSC/MDOGE</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-2">
+                                        <div class="w-12 bg-muted rounded-full h-2">
+                                            <div class="w-6/12 bg-chart-2 h-2 rounded-full"></div>
+                                        </div>
+                                        <span class="text-xs text-chart-2">Med</span>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-1">
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                    </div>
+                                    <div class="text-xs text-chart-2">Medium</div>
+                                </div>
+                                <div class="col-span-1">
+                                    <button class="w-6 h-6 bg-primary text-primary-foreground rounded text-xs hover:bg-primary/90 transition-colors" data-event="click:analyzeToken">
+                                        <i class="fas fa-search"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Token Row 3 - High Risk -->
+                            <div class="grid grid-cols-12 gap-2 p-4 hover-row border-b border-border/50" data-mock="true">
+                                <div class="col-span-3">
+                                    <div class="flex items-center space-x-3">
+                                        <div class="w-8 h-8 bg-gradient-to-r from-red-500 to-pink-500 rounded-full flex items-center justify-center">
+                                            <span class="text-xs font-bold text-white">⚠️</span>
+                                        </div>
+                                        <div>
+                                            <div class="font-medium text-sm" data-bind="token.name">SafeGem</div>
+                                            <div class="text-xs text-muted-foreground crypto-mono" data-bind="token.symbol">SGEM</div>
+                                            <div class="text-xs text-muted-foreground">1m ago</div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono font-medium text-sm" data-bind="token.price">$0.0000003</div>
+                                    <div class="text-xs text-destructive">-23%</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono text-sm" data-bind="token.liquidity">$2.1K</div>
+                                    <div class="text-xs text-muted-foreground">ETH/SGEM</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-2">
+                                        <div class="w-12 bg-muted rounded-full h-2">
+                                            <div class="w-10/12 bg-destructive h-2 rounded-full"></div>
+                                        </div>
+                                        <span class="text-xs text-destructive">High</span>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-1">
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                    </div>
+                                    <div class="text-xs text-destructive">Low</div>
+                                </div>
+                                <div class="col-span-1">
+                                    <button class="w-6 h-6 bg-primary text-primary-foreground rounded text-xs hover:bg-primary/90 transition-colors" data-event="click:analyzeToken">
+                                        <i class="fas fa-search"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Additional Token Rows -->
+                            <div class="grid grid-cols-12 gap-2 p-4 hover-row border-b border-border/50" data-mock="true">
+                                <div class="col-span-3">
+                                    <div class="flex items-center space-x-3">
+                                        <div class="w-8 h-8 bg-gradient-to-r from-green-500 to-teal-500 rounded-full flex items-center justify-center">
+                                            <span class="text-xs font-bold text-white">💎</span>
+                                        </div>
+                                        <div>
+                                            <div class="font-medium text-sm" data-bind="token.name">DiamondHands</div>
+                                            <div class="text-xs text-muted-foreground crypto-mono" data-bind="token.symbol">DHANDS</div>
+                                            <div class="text-xs text-muted-foreground">7m ago</div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono font-medium text-sm" data-bind="token.price">$0.0000045</div>
+                                    <div class="text-xs text-chart-1">+892%</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="crypto-mono text-sm" data-bind="token.liquidity">$28.7K</div>
+                                    <div class="text-xs text-muted-foreground">BSC/DHANDS</div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-2">
+                                        <div class="w-12 bg-muted rounded-full h-2">
+                                            <div class="w-4/12 bg-chart-2 h-2 rounded-full"></div>
+                                        </div>
+                                        <span class="text-xs text-chart-2">Med</span>
+                                    </div>
+                                </div>
+                                <div class="col-span-2">
+                                    <div class="flex items-center space-x-1">
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-accent text-xs"></i>
+                                        <i class="fas fa-star text-muted-foreground text-xs"></i>
+                                    </div>
+                                    <div class="text-xs text-accent">High</div>
+                                </div>
+                                <div class="col-span-1">
+                                    <button class="w-6 h-6 bg-primary text-primary-foreground rounded text-xs hover:bg-primary/90 transition-colors" data-event="click:analyzeToken">
+                                        <i class="fas fa-search"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <!-- @END_MAP )) -->
+                        </div>
+                    </div>
+
+                    <!-- Right Panel -->
+                    <div class="col-span-4 space-y-6">
+                        <!-- Real-time Alerts -->
+                        <div class="bg-card rounded-lg card-glow">
+                            <div class="p-4 border-b border-border">
+                                <div class="flex items-center justify-between">
+                                    <h3 class="font-semibold">Live Alerts</h3>
+                                    <div class="flex items-center space-x-2">
+                                        <div class="w-2 h-2 bg-accent rounded-full animate-pulse"></div>
+                                        <span class="text-xs text-muted-foreground">Active</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="p-4 space-y-3 max-h-60 overflow-auto">
+                                <!-- @MAP: alerts.map(alert => ( -->
+                                <div class="bg-muted/50 rounded-lg p-3" data-mock="true">
+                                    <div class="flex items-start justify-between mb-2">
+                                        <div class="flex items-center space-x-2">
+                                            <i class="fas fa-exclamation-triangle text-accent text-sm"></i>
+                                            <span class="text-sm font-medium text-accent">High Potential Detected</span>
+                                        </div>
+                                        <span class="text-xs text-muted-foreground">30s</span>
+                                    </div>
+                                    <p class="text-xs text-muted-foreground">RocketCoin showing 2,340% price increase with strong liquidity</p>
+                                </div>
+                                
+                                <div class="bg-muted/50 rounded-lg p-3" data-mock="true">
+                                    <div class="flex items-start justify-between mb-2">
+                                        <div class="flex items-center space-x-2">
+                                            <i class="fas fa-shield-alt text-chart-1 text-sm"></i>
+                                            <span class="text-sm font-medium text-chart-1">Security Check Passed</span>
+                                        </div>
+                                        <span class="text-xs text-muted-foreground">2m</span>
+                                    </div>
+                                    <p class="text-xs text-muted-foreground">DiamondHands contract verified, no rug pull indicators</p>
+                                </div>
+
+                                <div class="bg-muted/50 rounded-lg p-3" data-mock="true">
+                                    <div class="flex items-start justify-between mb-2">
+                                        <div class="flex items-center space-x-2">
+                                            <i class="fas fa-warning text-destructive text-sm"></i>
+                                            <span class="text-sm font-medium text-destructive">Risk Warning</span>
+                                        </div>
+                                        <span class="text-xs text-muted-foreground">3m</span>
+                                    </div>
+                                    <p class="text-xs text-muted-foreground">SafeGem showing potential rug pull patterns</p>
+                                </div>
+                                <!-- @END_MAP )) -->
+                            </div>
+                        </div>
+
+                        <!-- Scanning Performance -->
+                        <div class="bg-card rounded-lg card-glow">
+                            <div class="p-4 border-b border-border">
+                                <h3 class="font-semibold">Scanning Performance</h3>
+                            </div>
+                            <div class="p-4 space-y-4">
+                                <div class="grid grid-cols-2 gap-4">
+                                    <div class="text-center">
+                                        <div class="text-2xl font-bold crypto-mono text-chart-1" data-bind="performance.scansPerMinute">47</div>
+                                        <div class="text-xs text-muted-foreground">Scans/min</div>
+                                    </div>
+                                    <div class="text-center">
+                                        <div class="text-2xl font-bold crypto-mono text-accent" data-bind="performance.avgResponseTime">12ms</div>
+                                        <div class="text-xs text-muted-foreground">Avg Response</div>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <div class="flex justify-between text-sm">
+                                        <span>Success Rate</span>
+                                        <span class="crypto-mono text-chart-1">99.7%</span>
+                                    </div>
+                                    <div class="w-full bg-muted rounded-full h-2">
+                                        <div class="w-[99.7%] bg-chart-1 h-2 rounded-full"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Quick Analysis -->
+                        <div class="bg-card rounded-lg card-glow">
+                            <div class="p-4 border-b border-border">
+                                <h3 class="font-semibold">Contract Analysis</h3>
+                            </div>
+                            <div class="p-4 space-y-4">
+                                <!-- @STATE: selectedToken:object = null -->
+                                <div class="text-center text-muted-foreground py-8" data-implementation="Show analysis when token selected">
+                                    <i class="fas fa-search text-2xl mb-2"></i>
+                                    <p class="text-sm">Select a token to analyze</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+    <!-- @END_COMPONENT: MainLayout -->
+
+    <!-- Notification System -->
+    <div id="notifications" class="fixed top-4 right-4 space-y-2 z-50" data-implementation="Real-time notification system">
+        <!-- Notifications will be dynamically inserted here -->
+    </div>
+
+    <script>
+        // TODO: Implement real-time WebSocket connections for blockchain monitoring
+        // TODO: Implement token analysis algorithms
+        // TODO: Implement alert system with configurable thresholds
+        // TODO: Connect to actual blockchain RPC endpoints
+        // TODO: Implement contract security analysis
+        
+        (function() {
+            'use strict';
+            
+            // Mock real-time updates for demonstration
+            function updateMockData() {
+                // Simulate real-time price updates
+                const priceElements = document.querySelectorAll('[data-bind*="price"]');
+                priceElements.forEach(el => {
+                    if (Math.random() > 0.9) {
+                        const currentPrice = el.textContent;
+                        // Simulate small price changes
+                        el.classList.add('animate-pulse-slow');
+                        setTimeout(() => el.classList.remove('animate-pulse-slow'), 1000);
+                    }
+                });
+                
+                // Update scan counter
+                const scanCount = document.querySelector('[data-bind="stats.tokensScanned"]');
+                if (scanCount) {
+                    const current = parseInt(scanCount.textContent.replace(',', ''));
+                    scanCount.textContent = (current + Math.floor(Math.random() * 3) + 1).toLocaleString();
+                }
+            }
+            
+            // Simulate notifications
+            function showNotification(type, message) {
+                const notificationContainer = document.getElementById('notifications');
+                const notification = document.createElement('div');
+                notification.className = `p-4 rounded-lg card-glow max-w-sm transform transition-all duration-300 ${
+                    type === 'success' ? 'bg-chart-1 text-background' :
+                    type === 'warning' ? 'bg-accent text-background' :
+                    'bg-destructive text-destructive-foreground'
+                }`;
+                notification.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <i class="fas fa-${type === 'success' ? 'check-circle' : type === 'warning' ? 'exclamation-triangle' : 'times-circle'}"></i>
+                        <span class="font-medium">${message}</span>
+                    </div>
+                `;
+                
+                notificationContainer.appendChild(notification);
+                
+                // Remove after 5 seconds
+                setTimeout(() => {
+                    notification.style.transform = 'translateX(100%)';
+                    setTimeout(() => notification.remove(), 300);
+                }, 5000);
+            }
+            
+            // Initialize mock data updates
+            setInterval(updateMockData, 2000);
+            
+            // Simulate random alerts
+            const alertMessages = [
+                { type: 'success', message: 'New high-potential token detected!' },
+                { type: 'warning', message: 'Medium risk token found' },
+                { type: 'error', message: 'High risk token detected - avoid' }
+            ];
+            
+            setInterval(() => {
+                if (Math.random() > 0.7) {
+                    const alert = alertMessages[Math.floor(Math.random() * alertMessages.length)];
+                    showNotification(alert.type, alert.message);
+                }
+            }, 8000);
+            
+            // Add event listeners for interactive elements
+            document.querySelectorAll('[data-event]').forEach(element => {
+                const [event, handler] = element.dataset.event.split(':');
+                element.addEventListener(event, () => {
+                    console.log(`${handler} called - TODO: Implement handler`);
+                    // TODO: Implement actual event handlers
+                });
+            });
+        })();
+    </script>
+</body>
+</html>

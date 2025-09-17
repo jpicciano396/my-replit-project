@@ -1,0 +1,176 @@
+The three “red” pages — Analytics, Security, and Auto-Trading — fail for two reasons:
+
+    Their React components blow up when a WebSocket payload arrives empty, triggering “cannot read property of undefined” cascades.
+
+    Because the crash unmounts the component tree, the socket never finishes its subscribe-flow, so the page sits in a permanent “disconnected” state.
+
+Below is the code you can paste straight into Replit to solve both problems:
+1 Create a universal WebSocket hook (src/hooks/useWsChannel.ts)
+
+ts
+import { useEffect, useRef, useState, useCallback } from "react";
+
+export type WsStatus = "connecting" | "open" | "closed" | "error";
+
+export function useWsChannel<T>(
+  url: string,
+  initMsg?: string,
+  retryMs = 3_000
+) {
+  const wsRef   = useRef<WebSocket | null>(null);
+  const [data,     setData]     = useState<T | null>(null);
+  const [status,   setStatus]   = useState<WsStatus>("connecting");
+  const [attempt,  setAttempt]  = useState(0);           // forces re-connect
+
+  const close = useCallback(() => wsRef.current?.close(), []);
+
+  useEffect(() => {
+    const ws = new WebSocket(url);
+    wsRef.current = ws;
+    setStatus("connecting");
+
+    ws.onopen = () => {
+      setStatus("open");
+      if (initMsg) ws.send(initMsg);
+    };
+
+    ws.onmessage = e => {
+      try {
+        const parsed = JSON.parse(e.data);
+        setData(parsed);
+      } catch {
+        /* swallow malformed frames */
+      }
+    };
+
+    ws.onerror = () => setStatus("error");
+
+    ws.onclose = () => {
+      setStatus("closed");
+      // schedule re-connect
+      setTimeout(() => setAttempt(a => a + 1), retryMs);
+    };
+
+    return () => ws.close();
+  }, [url, initMsg, retryMs, attempt]);
+
+  return { data, status, close };
+}
+
+2 Patch each problem page
+
+Below is the pattern; copy it once per page and swap the URL.
+
+src/pages/AnalyticsPage.tsx
+
+tsx
+import React from "react";
+import { useWsChannel } from "../hooks/useWsChannel";
+
+type AnalyticsPayload = {
+  totals: { tvlUsd: number; tx24h: number };
+  pairs : Array<{ symbol: string; vol24hUsd: number }>;
+};
+
+export default function AnalyticsPage() {
+  const { data, status } = useWsChannel<AnalyticsPayload>(
+    "ws://localhost:8080/ws?ch=analytics"
+  );
+
+  if (status === "connecting") return <p>Connecting …</p>;
+  if (status === "error")      return <p>WebSocket error — retrying</p>;
+
+  /* SAFE ACCESS with optional-chaining + default fallbacks */
+  return (
+    <div className="p-6">
+      <h1 className="text-xl font-semibold mb-4">Analytics</h1>
+
+      <p className="mb-2">
+        TVL&nbsp;USD:&nbsp;
+        {data?.totals?.tvlUsd?.toLocaleString() ?? "—"}
+      </p>
+      <p className="mb-4">
+        24 h Tx:&nbsp;
+        {data?.totals?.tx24h?.toLocaleString() ?? "—"}
+      </p>
+
+      <table className="w-full text-sm">
+        <thead className="bg-zinc-800/50">
+          <tr>
+            <th className="py-1 px-2 text-left">Pair</th>
+            <th className="py-1 px-2 text-right">Vol 24 h (USD)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data?.pairs?.map(p => (
+            <tr key={p.symbol}>
+              <td className="py-1 px-2">{p.symbol}</td>
+              <td className="py-1 px-2 text-right">
+                {p.vol24hUsd.toLocaleString()}
+              </td>
+            </tr>
+          )) ?? (
+            <tr>
+              <td className="py-2 px-2 italic" colSpan={2}>
+                No data yet
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+Follow the same structure for:
+
+    SecurityPage.tsx → subscribe to ws://localhost:8080/ws?ch=security
+    and type the payload { alerts: Array<{ id: string; level: "info"|"warn"|"crit"; msg: string }> }
+
+    AutoTradingPage.tsx → subscribe to ws://localhost:8080/ws?ch=autotrade
+    and type the payload { pnl: number; openPositions: number }
+
+The key: all JSX uses optional-chaining (?.) and nullish-coalescence (??) so an empty {} cannot crash the component.
+3 Add page routes (if using React-Router)
+
+tsx
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import AnalyticsPage   from "./pages/AnalyticsPage";
+import SecurityPage    from "./pages/SecurityPage";
+import AutoTradingPage from "./pages/AutoTradingPage";
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        {/* other routes */}
+        <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route path="/security"  element={<SecurityPage />} />
+        <Route path="/autotrade" element={<AutoTradingPage />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+4 Server-side: broadcast empty-safe payloads
+
+Be sure each channel always emits at least an empty object so the UI mounts cleanly:
+
+ts
+wss.on("connection", (ws, req) => {
+  const ch = new URL(req.url!, "http://0").searchParams.get("ch");
+
+  if (ch === "analytics")   ws.send(JSON.stringify({ totals: null, pairs: [] }));
+  if (ch === "security")    ws.send(JSON.stringify({ alerts: [] }));
+  if (ch === "autotrade")   ws.send(JSON.stringify({ pnl: 0, openPositions: 0 }));
+});
+
+Result
+
+    Pages render even when the first frame is {}.
+
+    useWsChannel auto-reconnects after 1006 drops.
+
+    No more “cannot read property of undefined” in AIManagementPanel or anywhere else.
+
+    Analytics, Security, and Auto-Trading dashboards stay green like the rest of the app.

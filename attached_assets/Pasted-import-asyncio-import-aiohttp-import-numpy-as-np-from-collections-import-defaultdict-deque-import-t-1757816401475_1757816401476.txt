@@ -1,0 +1,636 @@
+import asyncio
+import aiohttp
+import numpy as np
+from collections import defaultdict, deque
+import time
+import json
+import websockets
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
+
+class LiveTokenDataEngine:
+    def __init__(self):
+        self.token_data = {}
+        self.price_history = defaultdict(lambda: deque(maxlen=100))
+        self.liquidity_history = defaultdict(lambda: deque(maxlen=50))
+        self.volume_history = defaultdict(lambda: deque(maxlen=50))
+        
+        # WebSocket connections for real-time data
+        self.websocket_clients = []
+        
+        # Data sources with fallbacks
+        self.data_sources = [
+            self.fetch_dexscreener_data,
+            self.fetch_moralis_data,
+            self.fetch_alchemy_data,
+            self.fetch_direct_chain_data
+        ]
+        
+        print("🔥 Live Token Data Engine initialized - FIXING ZEROS!")
+
+    async def start_live_data_feed(self, token_addresses: List[str]):
+        """Start aggressive live data collection"""
+        print(f"📡 Starting LIVE data feed for {len(token_addresses)} tokens")
+        
+        # Start all data collection tasks
+        tasks = [
+            self.continuous_data_collector(token_addresses),
+            self.volatility_calculator(token_addresses), 
+            self.liquidity_tracker(token_addresses),
+            self.websocket_broadcaster(),
+            self.data_validator_and_cleaner()
+        ]
+        
+        await asyncio.gather(*tasks)
+
+    async def continuous_data_collector(self, token_addresses: List[str]):
+        """Continuously collect fresh data every 3 seconds"""
+        while True:
+            try:
+                print(f"🔄 Collecting data for {len(token_addresses)} tokens...")
+                
+                # Process tokens in parallel batches
+                batch_size = 10
+                for i in range(0, len(token_addresses), batch_size):
+                    batch = token_addresses[i:i+batch_size]
+                    
+                    # Collect data from all sources simultaneously
+                    tasks = [self.get_complete_token_data(addr) for addr in batch]
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                    
+                    # Process results
+                    for token_addr, result in zip(batch, results):
+                        if isinstance(result, dict) and result.get('success'):
+                            await self.update_token_data(token_addr, result['data'])
+                            print(f"✅ Updated {result['data'].get('symbol', token_addr[:8])}: "
+                                  f"${result['data'].get('price', 0):.8f} | "
+                                  f"Liq: ${result['data'].get('liquidity', 0):,.0f} | "
+                                  f"Vol: {result['data'].get('volatility_1h', 0):.1f}%")
+                
+                await asyncio.sleep(3)  # Update every 3 seconds
+                
+            except Exception as e:
+                print(f"❌ Error in data collection: {e}")
+                await asyncio.sleep(5)
+
+    async def get_complete_token_data(self, token_address: str) -> Dict:
+        """Get complete token data with multiple fallbacks"""
+        for source_func in self.data_sources:
+            try:
+                data = await source_func(token_address)
+                if data and data.get('price', 0) > 0:
+                    return {'success': True, 'data': data, 'source': source_func.__name__}
+            except Exception as e:
+                print(f"⚠️ {source_func.__name__} failed for {token_address}: {e}")
+                continue
+        
+        return {'success': False, 'error': 'All data sources failed'}
+
+    async def fetch_dexscreener_data(self, token_address: str) -> Optional[Dict]:
+        """Fetch from DexScreener with enhanced parsing"""
+        try:
+            url = f"https://api.dexscreener.com/latest/dex/tokens/{token_address}"
+            
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(5)) as session:
+                async with session.get(url) as response:
+                    if response.status != 200:
+                        return None
+                    
+                    data = await response.json()
+                    pairs = data.get('pairs', [])
+                    
+                    if not pairs:
+                        return None
+                    
+                    # Get the best pair (highest liquidity)
+                    best_pair = max(pairs, key=lambda x: float(x.get('liquidity', {}).get('usd', 0) or 0))
+                    
+                    # Extract all relevant data
+                    token_data = {
+                        'address': token_address,
+                        'symbol': best_pair.get('baseToken', {}).get('symbol', 'UNKNOWN'),
+                        'price': float(best_pair.get('priceUsd', 0) or 0),
+                        'price_change_1h': float(best_pair.get('priceChange', {}).get('h1', 0) or 0),
+                        'price_change_24h': float(best_pair.get('priceChange', {}).get('h24', 0) or 0),
+                        'liquidity': float(best_pair.get('liquidity', {}).get('usd', 0) or 0),
+                        'volume_1h': float(best_pair.get('volume', {}).get('h1', 0) or 0),
+                        'volume_24h': float(best_pair.get('volume', {}).get('h24', 0) or 0),
+                        'market_cap': float(best_pair.get('marketCap', 0) or 0),
+                        'pair_created_at': best_pair.get('pairCreatedAt', 0),
+                        'dex': best_pair.get('dexId', 'unknown'),
+                        'chain': best_pair.get('chainId', 'unknown'),
+                        'pair_address': best_pair.get('pairAddress', ''),
+                        'transactions_1h': (best_pair.get('txns', {}).get('h1', {}).get('buys', 0) or 0) + 
+                                          (best_pair.get('txns', {}).get('h1', {}).get('sells', 0) or 0),
+                        'transactions_24h': (best_pair.get('txns', {}).get('h24', {}).get('buys', 0) or 0) + 
+                                           (best_pair.get('txns', {}).get('h24', {}).get('sells', 0) or 0),
+                        'timestamp': time.time(),
+                        'data_source': 'dexscreener'
+                    }
+                    
+                    return token_data
+                    
+        except Exception as e:
+            print(f"DexScreener fetch error: {e}")
+            return None
+
+    async def fetch_moralis_data(self, token_address: str) -> Optional[Dict]:
+        """Fetch from Moralis API as fallback"""
+        try:
+            # This would use Moralis API
+            # For now, return None to fall through to next source
+            return None
+        except Exception:
+            return None
+
+    async def fetch_alchemy_data(self, token_address: str) -> Optional[Dict]:
+        """Fetch from Alchemy API as fallback"""
+        try:
+            # This would use Alchemy API
+            # For now, return None to fall through to next source
+            return None
+        except Exception:
+            return None
+
+    async def fetch_direct_chain_data(self, token_address: str) -> Optional[Dict]:
+        """Fetch directly from blockchain as final fallback"""
+        try:
+            # This would query blockchain directly via Web3
+            # For now, return None
+            return None
+        except Exception:
+            return None
+
+    async def update_token_data(self, token_address: str, data: Dict):
+        """Update token data and calculate derived metrics"""
+        try:
+            # Store raw data
+            self.token_data[token_address] = data
+            
+            # Add price point for volatility calculation
+            price = data.get('price', 0)
+            if price > 0:
+                self.price_history[token_address].append({
+                    'price': price,
+                    'timestamp': time.time()
+                })
+            
+            # Add liquidity point for trend analysis
+            liquidity = data.get('liquidity', 0)
+            if liquidity > 0:
+                self.liquidity_history[token_address].append({
+                    'liquidity': liquidity,
+                    'timestamp': time.time()
+                })
+            
+            # Add volume point
+            volume = data.get('volume_1h', 0)
+            self.volume_history[token_address].append({
+                'volume': volume,
+                'timestamp': time.time()
+            })
+            
+            # Calculate enhanced metrics
+            await self.calculate_enhanced_metrics(token_address)
+            
+        except Exception as e:
+            print(f"Error updating token data: {e}")
+
+    async def calculate_enhanced_metrics(self, token_address: str):
+        """Calculate volatility and additional metrics"""
+        try:
+            data = self.token_data.get(token_address, {})
+            
+            # Calculate real volatility
+            volatility_metrics = self.calculate_real_volatility(token_address)
+            data.update(volatility_metrics)
+            
+            # Calculate liquidity trend
+            liquidity_trend = self.calculate_liquidity_trend(token_address)
+            data.update(liquidity_trend)
+            
+            # Calculate momentum indicators
+            momentum = self.calculate_momentum_indicators(token_address)
+            data.update(momentum)
+            
+            # Calculate activity score
+            activity_score = self.calculate_activity_score(token_address)
+            data['activity_score'] = activity_score
+            
+            # Store updated data
+            self.token_data[token_address] = data
+            
+        except Exception as e:
+            print(f"Error calculating enhanced metrics: {e}")
+
+    def calculate_real_volatility(self, token_address: str) -> Dict:
+        """Calculate REAL volatility from price history"""
+        try:
+            price_history = list(self.price_history[token_address])
+            
+            if len(price_history) < 3:
+                return {
+                    'volatility_1m': 0.0,
+                    'volatility_5m': 0.0,
+                    'volatility_1h': 0.0,
+                    'volatility_trend': 'insufficient_data'
+                }
+            
+            # Get prices from different time windows
+            current_time = time.time()
+            prices_1m = [p['price'] for p in price_history if current_time - p['timestamp'] <= 60]
+            prices_5m = [p['price'] for p in price_history if current_time - p['timestamp'] <= 300]
+            prices_1h = [p['price'] for p in price_history if current_time - p['timestamp'] <= 3600]
+            
+            # Calculate volatility for each timeframe
+            vol_1m = self.calculate_volatility_from_prices(prices_1m) if len(prices_1m) >= 3 else 0.0
+            vol_5m = self.calculate_volatility_from_prices(prices_5m) if len(prices_5m) >= 5 else 0.0
+            vol_1h = self.calculate_volatility_from_prices(prices_1h) if len(prices_1h) >= 10 else 0.0
+            
+            # Determine trend
+            if vol_1m > vol_5m > vol_1h:
+                trend = 'increasing'
+            elif vol_1m < vol_5m < vol_1h:
+                trend = 'decreasing'
+            else:
+                trend = 'stable'
+            
+            return {
+                'volatility_1m': round(vol_1m, 2),
+                'volatility_5m': round(vol_5m, 2), 
+                'volatility_1h': round(vol_1h, 2),
+                'volatility_trend': trend
+            }
+            
+        except Exception as e:
+            print(f"Error calculating volatility: {e}")
+            return {'volatility_1h': 0.0, 'volatility_trend': 'error'}
+
+    def calculate_volatility_from_prices(self, prices: List[float]) -> float:
+        """Calculate volatility from price list"""
+        if len(prices) < 2:
+            return 0.0
+        
+        try:
+            # Calculate returns
+            returns = []
+            for i in range(1, len(prices)):
+                if prices[i-1] > 0:
+                    ret = (prices[i] - prices[i-1]) / prices[i-1]
+                    returns.append(ret)
+            
+            if not returns:
+                return 0.0
+            
+            # Calculate standard deviation of returns (volatility)
+            mean_return = np.mean(returns)
+            variance = np.mean([(r - mean_return) ** 2 for r in returns])
+            volatility = np.sqrt(variance) * 100  # Convert to percentage
+            
+            return float(volatility)
+            
+        except Exception:
+            return 0.0
+
+    def calculate_liquidity_trend(self, token_address: str) -> Dict:
+        """Calculate liquidity trend and health"""
+        try:
+            liquidity_history = list(self.liquidity_history[token_address])
+            
+            if len(liquidity_history) < 2:
+                return {
+                    'liquidity_trend': 'insufficient_data',
+                    'liquidity_change_1h': 0.0,
+                    'liquidity_health': 'unknown'
+                }
+            
+            # Get recent and older liquidity values
+            current_time = time.time()
+            recent_liquidity = [l['liquidity'] for l in liquidity_history if current_time - l['timestamp'] <= 300]  # Last 5 minutes
+            older_liquidity = [l['liquidity'] for l in liquidity_history if 300 < current_time - l['timestamp'] <= 3600]  # 5min - 1hr ago
+            
+            if recent_liquidity and older_liquidity:
+                current_avg = np.mean(recent_liquidity)
+                older_avg = np.mean(older_liquidity)
+                
+                change_pct = ((current_avg - older_avg) / older_avg) * 100 if older_avg > 0 else 0
+                
+                # Determine trend
+                if change_pct > 5:
+                    trend = 'increasing'
+                elif change_pct < -5:
+                    trend = 'decreasing'
+                else:
+                    trend = 'stable'
+                
+                # Determine health
+                if current_avg > 100000:
+                    health = 'healthy'
+                elif current_avg > 50000:
+                    health = 'moderate'
+                elif current_avg > 10000:
+                    health = 'low'
+                else:
+                    health = 'critical'
+                
+                return {
+                    'liquidity_trend': trend,
+                    'liquidity_change_1h': round(change_pct, 2),
+                    'liquidity_health': health
+                }
+            
+            return {
+                'liquidity_trend': 'stable',
+                'liquidity_change_1h': 0.0,
+                'liquidity_health': 'unknown'
+            }
+            
+        except Exception as e:
+            print(f"Error calculating liquidity trend: {e}")
+            return {'liquidity_trend': 'error', 'liquidity_change_1h': 0.0}
+
+    def calculate_momentum_indicators(self, token_address: str) -> Dict:
+        """Calculate momentum and trend indicators"""
+        try:
+            price_history = list(self.price_history[token_address])
+            
+            if len(price_history) < 5:
+                return {'momentum': 'neutral', 'trend_strength': 0.0}
+            
+            # Get recent prices
+            recent_prices = [p['price'] for p in price_history[-10:]]
+            
+            # Calculate momentum
+            if len(recent_prices) >= 2:
+                price_change = (recent_prices[-1] - recent_prices[0]) / recent_prices[0] * 100
+                
+                if price_change > 5:
+                    momentum = 'bullish'
+                elif price_change < -5:
+                    momentum = 'bearish'
+                else:
+                    momentum = 'neutral'
+                
+                trend_strength = abs(price_change)
+            else:
+                momentum = 'neutral'
+                trend_strength = 0.0
+            
+            return {
+                'momentum': momentum,
+                'trend_strength': round(trend_strength, 2)
+            }
+            
+        except Exception:
+            return {'momentum': 'neutral', 'trend_strength': 0.0}
+
+    def calculate_activity_score(self, token_address: str) -> float:
+        """Calculate overall activity score (0-100)"""
+        try:
+            data = self.token_data.get(token_address, {})
+            
+            score = 0.0
+            
+            # Volume component (0-30 points)
+            volume_1h = data.get('volume_1h', 0)
+            if volume_1h > 100000:
+                score += 30
+            elif volume_1h > 50000:
+                score += 25
+            elif volume_1h > 10000:
+                score += 20
+            elif volume_1h > 1000:
+                score += 10
+            
+            # Liquidity component (0-25 points)
+            liquidity = data.get('liquidity', 0)
+            if liquidity > 500000:
+                score += 25
+            elif liquidity > 100000:
+                score += 20
+            elif liquidity > 50000:
+                score += 15
+            elif liquidity > 10000:
+                score += 10
+            
+            # Volatility component (0-20 points)
+            volatility = data.get('volatility_1h', 0)
+            if 5 <= volatility <= 50:  # Sweet spot for memecoin volatility
+                score += 20
+            elif 2 <= volatility <= 80:
+                score += 15
+            elif volatility > 0:
+                score += 5
+            
+            # Transaction activity (0-15 points)
+            transactions = data.get('transactions_1h', 0)
+            if transactions > 100:
+                score += 15
+            elif transactions > 50:
+                score += 12
+            elif transactions > 20:
+                score += 8
+            elif transactions > 5:
+                score += 4
+            
+            # Age bonus (0-10 points) - newer tokens get bonus
+            pair_created = data.get('pair_created_at', 0)
+            if pair_created:
+                age_hours = (time.time() * 1000 - pair_created) / (1000 * 3600)
+                if age_hours < 24:
+                    score += 10
+                elif age_hours < 72:
+                    score += 5
+            
+            return min(100.0, score)
+            
+        except Exception:
+            return 0.0
+
+    async def websocket_broadcaster(self):
+        """Broadcast live data to connected WebSocket clients"""
+        while True:
+            try:
+                if self.websocket_clients and self.token_data:
+                    # Prepare broadcast data
+                    broadcast_data = {
+                        'type': 'live_token_update',
+                        'timestamp': time.time(),
+                        'tokens': []
+                    }
+                    
+                    # Add token data
+                    for token_address, data in self.token_data.items():
+                        broadcast_data['tokens'].append({
+                            'address': token_address,
+                            'symbol': data.get('symbol', 'UNKNOWN'),
+                            'price': data.get('price', 0),
+                            'price_change_1h': data.get('price_change_1h', 0),
+                            'liquidity': data.get('liquidity', 0),
+                            'volume_1h': data.get('volume_1h', 0),
+                            'volatility_1h': data.get('volatility_1h', 0),
+                            'volatility_trend': data.get('volatility_trend', 'neutral'),
+                            'liquidity_trend': data.get('liquidity_trend', 'stable'),
+                            'momentum': data.get('momentum', 'neutral'),
+                            'activity_score': data.get('activity_score', 0),
+                            'transactions_1h': data.get('transactions_1h', 0)
+                        })
+                    
+                    # Broadcast to all clients
+                    message = json.dumps(broadcast_data)
+                    disconnected_clients = []
+                    
+                    for client in self.websocket_clients:
+                        try:
+                            await client.send(message)
+                        except:
+                            disconnected_clients.append(client)
+                    
+                    # Remove disconnected clients
+                    for client in disconnected_clients:
+                        self.websocket_clients.remove(client)
+                
+                await asyncio.sleep(1)  # Broadcast every second
+                
+            except Exception as e:
+                print(f"Error in WebSocket broadcaster: {e}")
+                await asyncio.sleep(5)
+
+    async def data_validator_and_cleaner(self):
+        """Validate and clean stale data"""
+        while True:
+            try:
+                current_time = time.time()
+                stale_tokens = []
+                
+                for token_address, data in self.token_data.items():
+                    data_age = current_time - data.get('timestamp', 0)
+                    
+                    # Remove stale data (older than 5 minutes)
+                    if data_age > 300:
+                        stale_tokens.append(token_address)
+                
+                # Clean stale tokens
+                for token_address in stale_tokens:
+                    del self.token_data[token_address]
+                    print(f"🧹 Cleaned stale data for {token_address}")
+                
+                await asyncio.sleep(60)  # Clean every minute
+                
+            except Exception as e:
+                print(f"Error in data cleaner: {e}")
+                await asyncio.sleep(60)
+
+    def get_token_data(self, token_address: str) -> Optional[Dict]:
+        """Get current token data"""
+        return self.token_data.get(token_address)
+
+    def get_all_token_data(self) -> Dict:
+        """Get all current token data"""
+        return self.token_data.copy()
+
+# WebSocket Server for Real-Time Updates
+class LiveDataWebSocketServer:
+    def __init__(self, data_engine: LiveTokenDataEngine, port: int = 8768):
+        self.data_engine = data_engine
+        self.port = port
+
+    async def handle_client(self, websocket, path):
+        """Handle WebSocket client connections"""
+        print(f"🔗 Client connected for live data: {websocket.remote_address}")
+        self.data_engine.websocket_clients.append(websocket)
+        
+        try:
+            # Send initial data
+            initial_data = {
+                'type': 'initial_token_data',
+                'tokens': list(self.data_engine.get_all_token_data().values())
+            }
+            await websocket.send(json.dumps(initial_data))
+            
+            # Keep connection alive
+            async for message in websocket:
+                # Handle client messages if needed
+                pass
+                
+        except Exception as e:
+            print(f"WebSocket client error: {e}")
+        finally:
+            if websocket in self.data_engine.websocket_clients:
+                self.data_engine.websocket_clients.remove(websocket)
+            print(f"🔌 Client disconnected: {websocket.remote_address}")
+
+    async def start_server(self):
+        """Start the WebSocket server"""
+        print(f"🌐 Starting live data WebSocket server on port {self.port}")
+        
+        start_server = websockets.serve(self.handle_client, "localhost", self.port)
+        await start_server
+
+# Integration with TX Sniper
+class TXSniperLiveDataIntegration:
+    def __init__(self):
+        self.data_engine = LiveTokenDataEngine()
+        self.websocket_server = LiveDataWebSocketServer(self.data_engine)
+        self.active_tokens = set()
+
+    async def start_live_data_system(self, token_addresses: List[str]):
+        """Start the complete live data system"""
+        print("🚀 Starting TX Sniper Live Data System")
+        
+        self.active_tokens = set(token_addresses)
+        
+        # Start all components
+        tasks = [
+            self.data_engine.start_live_data_feed(token_addresses),
+            self.websocket_server.start_server(),
+            self.token_manager()
+        ]
+        
+        await asyncio.gather(*tasks)
+
+    async def token_manager(self):
+        """Manage active token list"""
+        while True:
+            try:
+                # Check for new tokens to add
+                # This would integrate with your active memecoin filter
+                
+                await asyncio.sleep(30)  # Check every 30 seconds
+                
+            except Exception as e:
+                print(f"Error in token manager: {e}")
+                await asyncio.sleep(60)
+
+    def add_token(self, token_address: str):
+        """Add token to live tracking"""
+        self.active_tokens.add(token_address)
+        print(f"➕ Added token to live tracking: {token_address}")
+
+    def remove_token(self, token_address: str):
+        """Remove token from live tracking"""
+        self.active_tokens.discard(token_address)
+        if token_address in self.data_engine.token_data:
+            del self.data_engine.token_data[token_address]
+        print(f"➖ Removed token from live tracking: {token_address}")
+
+# Usage Example
+async def main():
+    print("🔥 TX Sniper Live Data System - FIXING ZEROS!")
+    
+    # Initialize system
+    live_data_system = TXSniperLiveDataIntegration()
+    
+    # Your token addresses from the interface
+    token_addresses = [
+        "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984",  # Sample addresses
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        # Add your actual memecoin addresses here
+    ]
+    
+    # Start the system
+    await live_data_system.start_live_data_system(token_addresses)
+
+if __name__ == "__main__":
+    import aiohttp
+    asyncio.run(main())
