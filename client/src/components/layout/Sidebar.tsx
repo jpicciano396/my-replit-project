@@ -3,7 +3,6 @@ import { ConnectionStatus, Token } from "@shared/schema";
 import { useQuery } from "@tanstack/react-query";
 import { Star, TrendingUp, TrendingDown } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import txSniperLogo from "@assets/image_1757273197683.png";
 
 interface SidebarProps {
   connectionStatus?: ConnectionStatus | null;
@@ -110,12 +109,15 @@ export default function Sidebar({ connectionStatus, onPaperTradingToggle }: Side
     <div className="w-64 bg-card border-r border-border flex flex-col" data-testid="sidebar">
       {/* Logo & Brand */}
       <div className="p-6 border-b border-border bg-gradient-to-br from-slate-900/50 to-slate-800/30">
-        <div className="flex justify-center">
-          <img 
-            src={txSniperLogo} 
-            alt="TX Sniper Logo" 
-            className="w-48 h-36 object-contain drop-shadow-2xl"
-          />
+        <div className="flex justify-center items-center">
+          <div className="text-center">
+            <div className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-600 bg-clip-text text-transparent">
+              TX SNIPER
+            </div>
+            <div className="text-xs text-muted-foreground mt-1">
+              Memecoin Trading Platform
+            </div>
+          </div>
         </div>
       </div>
 
