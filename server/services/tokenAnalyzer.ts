@@ -303,7 +303,7 @@ export class TokenAnalyzer {
     
     console.log(`🎯 ANALYZING POTENTIAL for ${launchEvent.tokenAddress}:`);
     console.log(`   Liquidity: $${liquidityUSD.toLocaleString()}`);
-    console.log(`   Market Cap: $${marketCapUSD.toLocaleString()}`);
+    console.log(`   Market Cap: $${marketCapUSD.toLocaleString()} ${marketCapUSD > 1000000 ? '🚀 MOONSHOT!' : marketCapUSD > 100000000 ? '🌙 MEGA MOON!' : marketCapUSD > 1000000000 ? '⭐ BILLION DOLLAR BABY!' : ''}`);
     console.log(`   Volume 24h: $${volume24h.toLocaleString()}`);
     console.log(`   Holders: ${holderCount}`);
     
@@ -318,15 +318,19 @@ export class TokenAnalyzer {
     else if (liquidityUSD >= 1000) liquidityScore = 15;   // Very risky but possible
     else liquidityScore = 5;                              // Too risky
     
-    // === MARKET CAP SWEET SPOT (0-25 points) === SUBPICO PENNY MEMES OPTIMIZED
+    // === MARKET CAP SWEET SPOT (0-25 points) === SUBPICO ENTRY WITH MOONSHOT TRACKING
     let marketCapScore = 0;
-    // Focus on subpico penny memes - ultra low market cap gems
-    if (marketCapUSD >= 1000 && marketCapUSD <= 10000) marketCapScore = 25;     // Perfect subpico range
+    // Focus on subpico penny memes but KEEP TRACKING for moonshots
+    if (marketCapUSD >= 1000 && marketCapUSD <= 10000) marketCapScore = 25;     // Perfect subpico entry
     else if (marketCapUSD >= 500 && marketCapUSD <= 20000) marketCapScore = 23;  // Excellent penny range
     else if (marketCapUSD >= 100 && marketCapUSD <= 50000) marketCapScore = 20;  // Good micro cap range
     else if (marketCapUSD >= 50 && marketCapUSD <= 100000) marketCapScore = 15;  // OK small cap range
-    else if (marketCapUSD < 50) marketCapScore = 5;      // Too risky even for memes
-    else if (marketCapUSD > 100000) marketCapScore = 0;  // Too established for subpico
+    else if (marketCapUSD >= 100000 && marketCapUSD <= 1000000) marketCapScore = 10;  // Still tracking (could be our moonshot!)
+    else if (marketCapUSD >= 1000000 && marketCapUSD <= 10000000) marketCapScore = 8;   // $1M-$10M (successful moonshot)
+    else if (marketCapUSD >= 10000000 && marketCapUSD <= 100000000) marketCapScore = 6;  // $10M-$100M (mega success)
+    else if (marketCapUSD >= 100000000 && marketCapUSD <= 1000000000) marketCapScore = 5; // $100M-$1B (legendary status)
+    else if (marketCapUSD > 1000000000) marketCapScore = 4;  // $1B+ (still tracking for exit opportunities)
+    else if (marketCapUSD < 50) marketCapScore = 2;      // Too risky even for memes
     
     // === TRADING ACTIVITY (0-20 points) ===
     const volumeToLiquidityRatio = liquidityUSD > 0 ? volume24h / liquidityUSD : 0;
@@ -397,13 +401,19 @@ export class TokenAnalyzer {
       return 'consider';
     }
     
-    // RAISED BAR: Higher standards for monitoring
-    if (potential.potentialScore >= 40) {
-      console.log(`👀 MONITOR - Moderate potential (Potential: ${potential.potentialScore}, Risk: ${security.riskScore})`);
+    // MOONSHOT TRACKING: Keep monitoring tokens that have already mooned
+    if (potential.potentialScore >= 30) {
+      console.log(`👀 MONITOR - Tracking moonshot (Potential: ${potential.potentialScore}, Risk: ${security.riskScore})`);
       return 'monitor';
     }
     
-    // Low potential tokens get avoided
+    // HODL ZONE: Even low scores might be worth holding if they're our moonshots
+    if (potential.potentialScore >= 20) {
+      console.log(`💎 HODL - Potential moonshot in progress (Potential: ${potential.potentialScore})`);
+      return 'monitor';
+    }
+    
+    // Only avoid if truly low potential AND high risk
     console.log(`❌ AVOID - Low potential (Potential: ${potential.potentialScore})`);
     return 'avoid';
   }
