@@ -294,8 +294,8 @@ export class BlockchainMonitor extends EventEmitter {
       // Continue polling even on errors to maintain service
     }
     
-    // Schedule next poll
-    setTimeout(() => this.pollForEthereumEvents(), 45000); // Poll every 45 seconds to avoid rate limits
+    // Schedule next poll - Increased frequency for faster detection
+    setTimeout(() => this.pollForEthereumEvents(), 15000); // Poll every 15 seconds (safe with rate limiter)
   }
 
   private startBSCMonitoring(): void {
@@ -372,8 +372,8 @@ export class BlockchainMonitor extends EventEmitter {
       // Continue polling even on errors to maintain service
     }
     
-    // Schedule next poll
-    setTimeout(() => this.pollForBSCEvents(), 60000); // Poll every 60 seconds to avoid rate limits
+    // Schedule next poll - Increased frequency for faster detection
+    setTimeout(() => this.pollForBSCEvents(), 20000); // Poll every 20 seconds (safe with rate limiter)
   }
 
   async getTokenMetrics(tokenAddress: string, network: 'ethereum' | 'bsc'): Promise<TokenMetrics> {
