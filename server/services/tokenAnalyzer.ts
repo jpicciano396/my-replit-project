@@ -1,5 +1,6 @@
 import { TokenLaunchEvent, TokenMetrics } from './blockchain';
 import { MLPatternEngine } from './mlPatternEngine';
+import { blockchainRPCLimiter } from '../utils/rateLimiter';
 
 export interface SecurityAnalysis {
   contractVerified: boolean;
@@ -201,18 +202,20 @@ export class TokenAnalyzer {
         
         const tokenContract = new ethers.Contract(tokenAddress, erc20Abi, provider);
         
-        // Call the contract to get REAL name and symbol with timeout
+        // Call the contract to get REAL name and symbol with timeout and rate limiting
         const timeout = 10000; // 10 second timeout
-        const [name, symbol] = await Promise.all([
-          Promise.race([
-            tokenContract.name(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Name call timeout')), timeout))
-          ]),
-          Promise.race([
-            tokenContract.symbol(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Symbol call timeout')), timeout))
+        const [name, symbol] = await blockchainRPCLimiter.execute(() => 
+          Promise.all([
+            Promise.race([
+              tokenContract.name(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Name call timeout')), timeout))
+            ]),
+            Promise.race([
+              tokenContract.symbol(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error('Symbol call timeout')), timeout))
+            ])
           ])
-        ]);
+        );
         
         // Validate that we got real data
         if (!name || !symbol || name.trim() === '' || symbol.trim() === '') {
@@ -303,28 +306,34 @@ export class TokenAnalyzer {
     
     console.log(`🎯 ANALYZING POTENTIAL for ${launchEvent.tokenAddress}:`);
     console.log(`   Liquidity: $${liquidityUSD.toLocaleString()}`);
-    console.log(`   Market Cap: $${marketCapUSD.toLocaleString()}`);
+    console.log(`   Market Cap: $${marketCapUSD.toLocaleString()} ${marketCapUSD > 1000000 ? '🚀 MOONSHOT!' : marketCapUSD > 100000000 ? '🌙 MEGA MOON!' : marketCapUSD > 1000000000 ? '⭐ BILLION DOLLAR BABY!' : ''}`);
     console.log(`   Volume 24h: $${volume24h.toLocaleString()}`);
     console.log(`   Holders: ${holderCount}`);
     
-    // === LIQUIDITY ANALYSIS (0-40 points) === ADJUSTED FOR MEMECOINS
+    // === LIQUIDITY ANALYSIS (0-40 points) === SUBPICO PENNY MEMES ADJUSTED
     let liquidityScore = 0;
-    if (liquidityUSD >= 100000) liquidityScore = 40;      // Excellent - very safe
-    else if (liquidityUSD >= 40000) liquidityScore = 38;  // Great liquidity (Flintiq $48K fits here)
-    else if (liquidityUSD >= 20000) liquidityScore = 35;  // Good liquidity - solid opportunity
-    else if (liquidityUSD >= 10000) liquidityScore = 30;  // Decent liquidity
-    else if (liquidityUSD >= 5000) liquidityScore = 20;   // Minimum viable
+    // Lower liquidity requirements for subpico penny memes
+    if (liquidityUSD >= 50000) liquidityScore = 40;       // Excellent for memes
+    else if (liquidityUSD >= 20000) liquidityScore = 38;  // Great liquidity
+    else if (liquidityUSD >= 10000) liquidityScore = 35;  // Good liquidity
+    else if (liquidityUSD >= 5000) liquidityScore = 30;   // Decent for penny memes
+    else if (liquidityUSD >= 2000) liquidityScore = 25;   // Minimum for subpico
+    else if (liquidityUSD >= 1000) liquidityScore = 15;   // Very risky but possible
     else liquidityScore = 5;                              // Too risky
     
-    // === MARKET CAP SWEET SPOT (0-25 points) === MEMECOIN OPTIMIZED
+    // === MARKET CAP SWEET SPOT (0-25 points) === SUBPICO ENTRY WITH MOONSHOT TRACKING
     let marketCapScore = 0;
-    // Sweet spot: enough legitimacy but maximum growth potential
-    if (marketCapUSD >= 50000 && marketCapUSD <= 150000) marketCapScore = 25;  // Perfect range
-    else if (marketCapUSD >= 20000 && marketCapUSD <= 300000) marketCapScore = 23; // Excellent range
-    else if (marketCapUSD >= 10000 && marketCapUSD <= 500000) marketCapScore = 20; // Good range
-    else if (marketCapUSD >= 5000 && marketCapUSD <= 1000000) marketCapScore = 15; // OK range
-    else if (marketCapUSD >= 1000) marketCapScore = 8;    // Risky but possible
-    else marketCapScore = 0;                              // Too risky
+    // Focus on subpico penny memes but KEEP TRACKING for moonshots
+    if (marketCapUSD >= 1000 && marketCapUSD <= 10000) marketCapScore = 25;     // Perfect subpico entry
+    else if (marketCapUSD >= 500 && marketCapUSD <= 20000) marketCapScore = 23;  // Excellent penny range
+    else if (marketCapUSD >= 100 && marketCapUSD <= 50000) marketCapScore = 20;  // Good micro cap range
+    else if (marketCapUSD >= 50 && marketCapUSD <= 100000) marketCapScore = 15;  // OK small cap range
+    else if (marketCapUSD >= 100000 && marketCapUSD <= 1000000) marketCapScore = 10;  // Still tracking (could be our moonshot!)
+    else if (marketCapUSD >= 1000000 && marketCapUSD <= 10000000) marketCapScore = 8;   // $1M-$10M (successful moonshot)
+    else if (marketCapUSD >= 10000000 && marketCapUSD <= 100000000) marketCapScore = 6;  // $10M-$100M (mega success)
+    else if (marketCapUSD >= 100000000 && marketCapUSD <= 1000000000) marketCapScore = 5; // $100M-$1B (legendary status)
+    else if (marketCapUSD > 1000000000) marketCapScore = 4;  // $1B+ (still tracking for exit opportunities)
+    else if (marketCapUSD < 50) marketCapScore = 2;      // Too risky even for memes
     
     // === TRADING ACTIVITY (0-20 points) ===
     const volumeToLiquidityRatio = liquidityUSD > 0 ? volume24h / liquidityUSD : 0;
@@ -395,13 +404,19 @@ export class TokenAnalyzer {
       return 'consider';
     }
     
-    // RAISED BAR: Higher standards for monitoring
-    if (potential.potentialScore >= 40) {
-      console.log(`👀 MONITOR - Moderate potential (Potential: ${potential.potentialScore}, Risk: ${security.riskScore})`);
+    // MOONSHOT TRACKING: Keep monitoring tokens that have already mooned
+    if (potential.potentialScore >= 30) {
+      console.log(`👀 MONITOR - Tracking moonshot (Potential: ${potential.potentialScore}, Risk: ${security.riskScore})`);
       return 'monitor';
     }
     
-    // Low potential tokens get avoided
+    // HODL ZONE: Even low scores might be worth holding if they're our moonshots
+    if (potential.potentialScore >= 20) {
+      console.log(`💎 HODL - Potential moonshot in progress (Potential: ${potential.potentialScore})`);
+      return 'monitor';
+    }
+    
+    // Only avoid if truly low potential AND high risk
     console.log(`❌ AVOID - Low potential (Potential: ${potential.potentialScore})`);
     return 'avoid';
   }

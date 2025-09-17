@@ -229,10 +229,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  // Import rate limiter at the top of the file
+  const { dexScreenerLimiter, coinGeckoLimiter, priceUpdateLimiter, uniswapGraphLimiter } = await import('./utils/rateLimiter');
+
   // Search DexScreener API by contract address
   async function searchDexScreenerByAddress(address: string): Promise<any[]> {
     try {
-      const response = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${address}`);
+      const response = await dexScreenerLimiter.execute(() => 
+        fetch(`https://api.dexscreener.com/latest/dex/tokens/${address}`)
+      );
       if (!response.ok) return [];
       
       const data = await response.json();
@@ -275,7 +280,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   async function searchDexScreenerByName(query: string, limit: number): Promise<any[]> {
     try {
       // DexScreener search endpoint for name/symbol with boosts parameter for recently launched
-      const response = await fetch(`https://api.dexscreener.com/latest/dex/search/?q=${encodeURIComponent(query)}&boosts=1`);
+      const response = await dexScreenerLimiter.execute(() =>
+        fetch(`https://api.dexscreener.com/latest/dex/search/?q=${encodeURIComponent(query)}&boosts=1`)
+      );
       if (!response.ok) return [];
       
       const data = await response.json();
@@ -327,7 +334,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Search CoinGecko API by name
   async function searchCoinGeckoByName(query: string, limit: number): Promise<any[]> {
     try {
-      const response = await fetch(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(query)}`);
+      const response = await coinGeckoLimiter.execute(() =>
+        fetch(`https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(query)}`)
+      );
       if (!response.ok) return [];
       
       const data = await response.json();
@@ -335,7 +344,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Get detailed data for the first few results
       const coinIds = data.coins.slice(0, Math.min(limit, 5)).map((coin: any) => coin.id);
-      const detailsResponse = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${coinIds.join(',')}`);
+      const detailsResponse = await coinGeckoLimiter.execute(() =>
+        fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${coinIds.join(',')}`)
+      );
       
       if (!detailsResponse.ok) return [];
       const details = await detailsResponse.json();
@@ -410,11 +421,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }`;
 
-      const response = await fetch('https://api.studio.thegraph.com/query/25647/uniswap-v3-ethereum/version/latest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: graphQuery })
-      });
+      const response = await uniswapGraphLimiter.execute(() =>
+        fetch('https://api.studio.thegraph.com/query/25647/uniswap-v3-ethereum/version/latest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: graphQuery })
+        })
+      );
 
       if (!response.ok) return [];
       const data = await response.json();
@@ -476,11 +489,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }`;
 
-      const response = await fetch('https://api.thegraph.com/subgraphs/name/pancakeswap/exchange-v2', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: graphQuery })
-      });
+      const response = await uniswapGraphLimiter.execute(() =>
+        fetch('https://api.thegraph.com/subgraphs/name/pancakeswap/exchange-v2', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: graphQuery })
+        })
+      );
 
       if (!response.ok) return [];
       const data = await response.json();
@@ -1244,8 +1259,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
               }
             }
             
-            // Minimal delay for ultra-fast updates
-            await new Promise(resolve => setTimeout(resolve, 25));
+            // Rate-limited delay between individual token updates
+            // This ensures we don't hammer the API even within our update cycle
+            await new Promise(resolve => setTimeout(resolve, 200)); // 200ms = 5 tokens/second max
             
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
@@ -1260,11 +1276,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
     };
     
-    // Update prices every 500ms for millisecond-level detection
-    setInterval(updateTokenPrices, 500);
+    // Update prices every 5 seconds to respect rate limits
+    // With 30 tokens, this gives us 6 updates per token per minute (well within limits)
+    setInterval(updateTokenPrices, 5000);
     
-    // Run first update after 500ms
-    setTimeout(updateTokenPrices, 500);
+    // Run first update after 5 seconds
+    setTimeout(updateTokenPrices, 5000);
   };
 
   // Start monitoring after a short delay to allow server to fully initialize
