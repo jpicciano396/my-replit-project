@@ -77,6 +77,9 @@ load_state
 [[ -n "$(get ENTRY_PRICE)" ]] || setv ENTRY_PRICE 0
 [[ -n "$(get PROVIDER_FLAT)" ]] || setv PROVIDER_FLAT 1
 [[ -n "$(get RECONCILED)" ]] || setv RECONCILED 0
+[[ -n "$(get SNAPSHOT_OK)" ]] || setv SNAPSHOT_OK 0
+[[ -n "$(get PEAK_PRICE)" ]] || setv PEAK_PRICE 0
+[[ -n "$(get EVENTS_AUTH)" ]] || setv EVENTS_AUTH unauthenticated
 
 log() { printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LEDGER"; }
 
@@ -107,7 +110,8 @@ data_age() {
   local q now
   q="$(get QUOTE_EPOCH 0)"
   now="$(date +%s)"
-  if [[ "$q" == "0" ]]; then echo 999999; return; fi
+  [[ "$q" =~ ^[0-9]+$ ]] || { echo 999999; return; }
+  if [[ "$q" == "0" || "$q" -gt "$now" ]]; then echo 999999; return; fi
   echo $((now - q))
 }
 
@@ -115,15 +119,30 @@ loss_hit() {
   awk -v p="$(get DAY_PNL 0)" -v lim="$DAILY_LOSS_LIMIT" 'BEGIN{exit !(p+0 <= -lim)}'
 }
 
-drawdown_hit() {
-  local side entry last qty
+update_peak() {
+  local side last peak
+  [[ "$(get POSITIONS 0)" == "1" ]] || return 0
   side="$(get POSITION_SIDE)"
-  entry="$(get ENTRY_PRICE 0)"
+  last="$(get LAST_PRICE 0)"
+  peak="$(get PEAK_PRICE 0)"
+  [[ "$last" != "0" ]] || return 0
+  if [[ "$peak" == "0" ]]; then
+    setv PEAK_PRICE "$last"
+    return 0
+  fi
+  awk -v side="$side" -v last="$last" -v peak="$peak" 'BEGIN{exit !((side=="buy" && last+0>peak+0) || (side=="sell" && last+0<peak+0))}' \
+    && setv PEAK_PRICE "$last"
+}
+
+drawdown_hit() {
+  local side peak last qty
+  side="$(get POSITION_SIDE)"
+  peak="$(get PEAK_PRICE 0)"
   last="$(get LAST_PRICE 0)"
   qty="$(get POSITION_QTY 0)"
-  [[ "$(get POSITIONS 0)" == "1" && "$entry" != "0" && "$last" != "0" ]] || return 1
-  awk -v side="$side" -v e="$entry" -v p="$last" -v q="$qty" -v lim="$INTRATRADE_DRAWDOWN" 'BEGIN{
-    dd = (side=="buy" ? (e-p) : (p-e)) * q * 5
+  [[ "$(get POSITIONS 0)" == "1" && "$peak" != "0" && "$last" != "0" ]] || return 1
+  awk -v side="$side" -v peak="$peak" -v p="$last" -v q="$qty" -v lim="$INTRATRADE_DRAWDOWN" 'BEGIN{
+    dd = (side=="buy" ? (peak-p) : (p-peak)) * q * 5
     exit !(dd >= lim)
   }'
 }
@@ -148,9 +167,10 @@ block_reason() {
   [[ "$age" -le "$STALE_SEC" ]] || { echo "market data stale (${age}s)"; return 0; }
   in_rth || { echo "outside New York regular hours"; return 0; }
   loss_hit && { echo "daily loss limit ${DAILY_LOSS_LIMIT} hit"; return 0; }
+  update_peak
   drawdown_hit && { echo "intratrade drawdown ${INTRATRADE_DRAWDOWN} hit"; return 0; }
-  awk -v r="$risk" -v lim="$DAILY_LOSS_LIMIT" -v pnl="$(get DAY_PNL 0)" 'BEGIN{exit !(( -pnl + r) > lim)}' \
-    && { echo "projected risk ${risk} would break the daily loss limit"; return 0; }
+  awk -v r="$risk" -v lim="$DAILY_LOSS_LIMIT" -v pnl="$(get DAY_PNL 0)" 'BEGIN{exit !(r+0<=0 || ((-pnl)+r) > lim)}' \
+    && { echo "projected risk ${risk} is not a positive budget inside the daily loss limit"; return 0; }
   [[ "$(get POSITIONS 0)" -lt "$MAX_POSITIONS" ]] || { echo "position already open"; return 0; }
   [[ "$(get WORKING 0)" == "0" ]] || { echo "working order already open"; return 0; }
   [[ "$(get PROVIDER_FLAT 1)" == "1" ]] || { echo "provider still shows exposure"; return 0; }
@@ -201,6 +221,7 @@ case "$cmd" in
   quote)
     setv LAST_PRICE "${1:?price}"
     setv QUOTE_EPOCH "${2:?epoch}"
+    update_peak
     save_state
     echo "quote $(get LAST_PRICE) age $(data_age)s"
     ;;
@@ -235,9 +256,11 @@ case "$cmd" in
     setv STOP_ID ""
     setv STOP_PRICE ""
     setv PROVIDER_FLAT 0
+    setv EVENTS_AUTH unauthenticated
+    setv PEAK_PRICE 0
     save_state
-    log "submit_local $local_id signal=$signal_id $strategy $side qty=$MAX_QTY @$price risk=$risk"
-    echo "$local_id local id only; waiting for provider ack"
+    log "submit_local $local_id signal=$signal_id $strategy $side qty=$MAX_QTY @$price risk=$risk quantower=missing"
+    echo "$local_id local id only. Quantower/MFF interface is missing, so this is not a provider order."
     ;;
   ack)
     local_id="${1:?local_id}"
@@ -249,10 +272,12 @@ case "$cmd" in
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$local_id" "-" "-" "-" "$provider_id" >>"$ORDERS"
     setv PROVIDER_ORDER_ID "$provider_id"
-    setv PROVIDER_WORKING 1
+    setv PROVIDER_WORKING 0
+    setv EVENTS_AUTH unauthenticated
     save_state
-    log "provider_ack $local_id $provider_id"
-    echo "acknowledged $local_id as $provider_id"
+    log "ack_unauthenticated $local_id $provider_id"
+    echo "recorded $provider_id as an unauthenticated id. It is not an MFF acknowledgement." >&2
+    exit 4
     ;;
   stop-verify)
     local_id="${1:?local_id}"
@@ -262,11 +287,11 @@ case "$cmd" in
       echo "stop does not match the live order" >&2
       exit 2
     }
-    setv STOP_ID "$stop_id"
-    setv STOP_PRICE "$stop_price"
+    setv EVENTS_AUTH unauthenticated
     save_state
-    log "stop_verified $local_id $stop_id @$stop_price"
-    echo "native stop $stop_id confirmed at $stop_price"
+    log "stop_unauthenticated $local_id $stop_id @$stop_price"
+    echo "recorded $stop_id as unauthenticated. It is not native MFF stop verification." >&2
+    exit 4
     ;;
   fill|fill-event)
     order="" price="" qty="" fill_id="" stop_id=""
@@ -300,7 +325,7 @@ case "$cmd" in
     [[ "$order" == "$(get WORKING_ID)" ]] || { echo "unknown working order $order" >&2; exit 2; }
     [[ "$qty" == "$MAX_QTY" ]] || { echo "qty must be $MAX_QTY" >&2; exit 2; }
     seen_order "$fill_id" && { echo "duplicate fill $fill_id" >&2; exit 3; }
-    if [[ -z "$stop_id" || "$stop_id" != "$(get STOP_ID)" || -z "$(get STOP_ID)" ]]; then
+    if [[ "$(get EVENTS_AUTH)" != "mff" || -z "$stop_id" || -z "$(get STOP_ID)" || "$stop_id" != "$(get STOP_ID)" ]]; then
       setv PROVIDER_FLAT 0
       setv MODE paused
       save_state
@@ -313,6 +338,7 @@ case "$cmd" in
     setv POSITION_SIDE "$(get WORKING_SIDE)"
     setv POSITION_QTY "$qty"
     setv ENTRY_PRICE "$price"
+    setv PEAK_PRICE "$price"
     setv POSITION_ORDER "$order"
     setv WORKING 0
     setv PROVIDER_WORKING 0
@@ -337,6 +363,7 @@ case "$cmd" in
     setv POSITION_SIDE ""
     setv POSITION_QTY 0
     setv ENTRY_PRICE 0
+    setv PEAK_PRICE 0
     setv WORKING 0
     setv WORKING_ID ""
     setv PROVIDER_ORDER_ID ""
@@ -371,6 +398,7 @@ case "$cmd" in
     done
     if [[ "$(get POSITIONS 0)" != "${S[positions]}" || "$(get WORKING 0)" != "${S[working]}" || "$(get PROVIDER_ORDER_ID)" != "${S[provider_order_id]}" ]]; then
       setv RECONCILED 0
+      setv SNAPSHOT_OK 1
       setv MODE paused
       setv POSITIONS "${S[positions]}"
       setv WORKING "${S[working]}"
@@ -394,12 +422,17 @@ case "$cmd" in
     setv PROVIDER_FLAT "${S[provider_flat]}"
     setv STOP_ID "${S[stop_id]}"
     setv RECONCILED 1
+    setv SNAPSHOT_OK 1
     setv MODE paused
     save_state
     log "recover matched"
     echo "reconciled; mode=paused"
     ;;
   recover-accept)
+    [[ "$(get SNAPSHOT_OK)" == "1" ]] || {
+      echo "refusing: no valid provider snapshot is loaded" >&2
+      exit 2
+    }
     setv RECONCILED 1
     setv MODE paused
     save_state
@@ -414,7 +447,8 @@ case "$cmd" in
     echo "positions=$(get POSITIONS)/$MAX_POSITIONS side=$(get POSITION_SIDE) qty=$(get POSITION_QTY) entry=$(get ENTRY_PRICE)"
     echo "working=$(get WORKING) local_id=$(get WORKING_ID) provider_order=$(get PROVIDER_ORDER_ID) provider_working=$(get PROVIDER_WORKING)"
     echo "stop_id=$(get STOP_ID) stop_price=$(get STOP_PRICE) provider_flat=$(get PROVIDER_FLAT)"
-    echo "day_pnl=$(get DAY_PNL) daily_limit=-$DAILY_LOSS_LIMIT intratrade_limit=$INTRATRADE_DRAWDOWN"
+    echo "day_pnl=$(get DAY_PNL) daily_limit=-$DAILY_LOSS_LIMIT intratrade_limit=$INTRATRADE_DRAWDOWN peak=$(get PEAK_PRICE)"
+    echo "quantower=missing events=$(get EVENTS_AUTH) operational=no"
     ;;
   *)
     echo "usage: $0 commence|pause|resume|stop|status|quote|signal|ack|stop-verify|fill|fill-event|flatten|exit|recover|recover-accept" >&2
