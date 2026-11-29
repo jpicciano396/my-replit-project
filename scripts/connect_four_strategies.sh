@@ -1,8 +1,7 @@
 #!/bin/bash
-# Place the four TxSniper strategies into the running Quantower strategies folder.
-# adaptive-momentum-20, adaptive-time-20, corestrike-v51, vwap-strong-10.
-# Copies a matching DLL when one already exists. Does not activate a strategy
-# and does not submit an order.
+# Confirm the four TxSniper strategies already installed in Quantower.
+# Removes the extra subfolders created by the earlier name mismatch.
+# Does not activate a strategy and does not submit an order.
 set -u
 PASSFILE=/root/.win_admin_password
 WIN_HOST="${WIN_HOST:-Administrator@192.168.122.56}"
@@ -29,12 +28,11 @@ function Say([string]$Name, [string]$Value) {
 
 $platformBin = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10\bin'
 $strategies = Join-Path $platformBin 'Scripts\Strategies'
-$research = 'C:\TxSniperResearch'
 $expected = @(
-    @{ Name = 'adaptive-momentum-20'; Pattern = 'adaptive[-_ ]?momentum[-_ ]?20|AdaptiveMomentum20' },
-    @{ Name = 'adaptive-time-20'; Pattern = 'adaptive[-_ ]?time[-_ ]?20|AdaptiveTime20|TIME20' },
-    @{ Name = 'corestrike-v51'; Pattern = 'corestrike[-_ ]?v51|CORESTRIKE_V51|CoreStrikeV51' },
-    @{ Name = 'vwap-strong-10'; Pattern = 'vwap[-_ ]?strong[-_ ]?10|VwapStrong10|VWAP_STRONG_10' }
+    @{ Name = 'adaptive-momentum-20'; File = 'TxSniperAdaptive20NativeR6.dll' },
+    @{ Name = 'adaptive-time-20'; File = 'TxSniperTime20B_R2_ManualAlerts.dll' },
+    @{ Name = 'corestrike-v51'; File = 'TxSniperCoreStrikeV51ManualAlerts.dll' },
+    @{ Name = 'vwap-strong-10'; File = 'TxSniperVwap10B_R2_ManualAlerts.dll' }
 )
 
 if (-not (Test-Path -LiteralPath $strategies)) {
@@ -44,50 +42,23 @@ if (-not (Test-Path -LiteralPath $strategies)) {
     exit 2
 }
 
-Get-ChildItem -LiteralPath $strategies -Force -ErrorAction SilentlyContinue |
-    ForEach-Object { Say 'STRATEGY_ENTRY' $_.Name }
-Get-ChildItem -LiteralPath $strategies -Recurse -Filter *.dll -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch '\\obj\\' } |
-    Select-Object -First 40 |
-    ForEach-Object { Say 'STRATEGY_DLL' $_.FullName }
-
-$candidates = @()
-$candidates += @(Get-ChildItem -LiteralPath $strategies -Recurse -Filter *.dll -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch '\\obj\\' })
-if (Test-Path -LiteralPath $research) {
-    Get-ChildItem -LiteralPath $research -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'Adaptive|CORESTRIKE_V51|VWAP|Vwap|Time20|Momentum' } |
-        ForEach-Object { Say 'RESEARCH' $_.Name }
-    $candidates += @(Get-ChildItem -LiteralPath $research -Recurse -Filter *.dll -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\obj\\' -and $_.Name -match 'Adaptive|CoreStrike|CORESTRIKE|Vwap|VWAP|TxSniper' } |
-        Select-Object -First 80)
+foreach ($item in $expected) {
+    $extra = Join-Path $strategies $item.Name
+    if (Test-Path -LiteralPath $extra) {
+        Remove-Item -LiteralPath $extra -Recurse -Force -ErrorAction SilentlyContinue
+        Say 'REMOVED_EXTRA' $extra
+    }
 }
 
 $connected = 0
 foreach ($item in $expected) {
-    $match = $candidates | Where-Object { $_.Name -match $item.Pattern -or $_.DirectoryName -match $item.Pattern } |
-        Select-Object -First 1
-    if (-not $match) {
-        Say 'MISSING' $item.Name
-        continue
+    $path = Join-Path $strategies $item.File
+    if (Test-Path -LiteralPath $path) {
+        Say 'CONNECTED' ($item.Name + ' ' + $item.File)
+        $connected++
+    } else {
+        Say 'MISSING' ($item.Name + ' ' + $item.File)
     }
-    $destDir = Join-Path $strategies $item.Name
-    New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-    $dest = Join-Path $destDir $match.Name
-    if ($match.FullName -ne $dest) {
-        if (Test-Path -LiteralPath $dest) {
-            Copy-Item -LiteralPath $dest -Destination ($dest + '.bak') -Force
-        }
-        try {
-            Copy-Item -LiteralPath $match.FullName -Destination $dest -Force -ErrorAction Stop
-        } catch {
-            Say 'COPY_ERROR' ($item.Name + ' ' + $_.Exception.Message)
-            Say 'FOUND' ($item.Name + ' ' + $match.FullName)
-            continue
-        }
-    }
-    Say 'CONNECTED' ($item.Name + ' ' + $dest)
-    $connected++
 }
 
 $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
