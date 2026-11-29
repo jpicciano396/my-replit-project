@@ -24,6 +24,7 @@ cat > "$PS1" << 'PS'
 $ErrorActionPreference = 'Continue'
 function Say([string]$Name, [string]$Value) {
     Write-Output ($Name + ' ' + $Value)
+    [Console]::Out.Flush()
 }
 
 $bridgeDir = 'C:\TxSniperResearch\MES21P_NativeBridge_R1_20261122'
@@ -196,13 +197,61 @@ foreach ($hostPath in $hosts) {
 
 try { Unregister-ScheduledTask -TaskName 'TxSniperBridgeStart' -Confirm:$false -ErrorAction SilentlyContinue } catch {}
 
+$platformBin = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10\bin'
+$platformRoot = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower'
+$installedDll = Join-Path $platformBin 'Scripts\Strategies\TxSniperMes21PNativeBridge.dll'
+if (Test-Path -LiteralPath $platformBin) {
+    Get-ChildItem -LiteralPath $platformBin -Filter *.exe -ErrorAction SilentlyContinue |
+        ForEach-Object { Say 'PLATFORM_EXE' $_.Name }
+    Get-ChildItem -LiteralPath (Split-Path -Parent $platformBin) -Filter *.exe -ErrorAction SilentlyContinue |
+        ForEach-Object { Say 'PLATFORM_EXE' $_.Name }
+}
+if ((Test-Path -LiteralPath (Split-Path -Parent $installedDll)) -and (Test-Path -LiteralPath $dll)) {
+    if (Test-Path -LiteralPath $installedDll) {
+        Copy-Item -LiteralPath $installedDll -Destination ($installedDll + '.bak') -Force
+    }
+    try {
+        Copy-Item -LiteralPath $dll -Destination $installedDll -Force -ErrorAction Stop
+        Say 'DEPLOYED' $installedDll
+    } catch {
+        Say 'DEPLOY_ERROR' $_.Exception.Message
+    }
+}
+$qtExe = Join-Path $platformBin 'Quantower.exe'
+if (-not (Test-Path -LiteralPath $qtExe)) {
+    $foundQt = Get-ChildItem -LiteralPath $platformRoot -Filter Quantower.exe -Recurse -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($foundQt) { $qtExe = $foundQt.FullName }
+}
+$qtProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($platformRoot) })
+if ($qtProcs.Count -eq 0 -and (Test-Path -LiteralPath $qtExe)) {
+    try {
+        Start-Process -FilePath $qtExe -WorkingDirectory (Split-Path -Parent $qtExe) -ErrorAction Stop
+        Say 'START' $qtExe
+        Start-Sleep -Seconds 5
+    } catch {
+        Say 'START_ERROR' $_.Exception.Message
+    }
+    $qtProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($platformRoot) })
+}
+foreach ($proc in $qtProcs) {
+    Say 'PROCESS' ($proc.Name + ' pid=' + $proc.ProcessId + ' ' + $proc.ExecutablePath)
+}
+
 quser 2>$null | ForEach-Object { Say 'SESSION' $_.Trim() }
 Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
-if ($startedPath) {
-    Say 'VERDICT' 'bridge_host_running'
-    exit 0
+Say 'STRATEGY' 'installed_not_activated'
+if ($qtProcs.Count -gt 0) {
+    Say 'VERDICT' 'quantower_running_strategy_not_activated'
+    Say 'EXITCODE' '2'
+    [Console]::Out.Flush()
+    exit 2
 }
-Say 'VERDICT' 'bridge_host_not_running'
+Say 'VERDICT' 'quantower_not_running_strategy_not_activated'
+Say 'EXITCODE' '1'
+[Console]::Out.Flush()
 exit 1
 PS
 sshpass -f "$PASSFILE" ssh \
@@ -212,11 +261,14 @@ sshpass -f "$PASSFILE" ssh \
     -o ConnectTimeout=20 \
     "$WIN_HOST" \
     powershell -NoProfile -NonInteractive -Command - < "$PS1" | tee "$RECEIPT"
-status=${PIPESTATUS[0]}
 echo "receipt: $RECEIPT"
-if [[ "$status" -eq 0 ]]; then
-    echo "result: bridge host is running and this script submitted no orders"
-else
-    echo "result: bridge host is not running (exit $status)"
+if grep -q '^VERDICT quantower_running_strategy_not_activated$' "$RECEIPT"; then
+    echo "result: Quantower is running. The strategy is installed and is not activated. No order was sent."
+    exit 2
 fi
-exit "$status"
+if grep -q '^PROCESS ' "$RECEIPT"; then
+    echo "result: a platform process was found. The strategy is not activated. No order was sent."
+    exit 2
+fi
+echo "result: Quantower strategy is not activated. No order was sent."
+exit 1
