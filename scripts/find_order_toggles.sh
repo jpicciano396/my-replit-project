@@ -32,20 +32,17 @@ $roots = @(
     'C:\TxSniperResearch\MES21T_MFF_OPERATOR_UI_20261128',
     'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10'
 )
-$masks = @('*.html', '*.js', '*.tsx', '*.ts', '*.cs', '*.json', '*.razor', '*.xaml', '*.vue')
 $hits = 0
 foreach ($dir in $roots) {
     Say 'SCAN' $dir
     if (-not (Test-Path -LiteralPath $dir)) { Say 'SKIP' $dir; continue }
-    foreach ($mask in $masks) {
-        $pattern = Join-Path $dir $mask
-        $found = @(& findstr.exe /s /m /c:"Broker auto-routing" /c:"AUTOMATIC ORDER ROUTING" /c:"ORDER-REVIEW PERMISSION" $pattern 2>$null)
-        foreach ($path in $found) {
-            if ([string]::IsNullOrWhiteSpace($path)) { continue }
-            Say 'TOGGLE_FILE' $path.Trim()
-            $hits++
-            if ($hits -ge 12) { break }
-        }
+    $found = @(& findstr.exe /s /m /c:"Broker auto-routing" /c:"AUTOMATIC ORDER ROUTING" /c:"ORDER-REVIEW PERMISSION" "$dir\*.html" "$dir\*.js" "$dir\*.tsx" "$dir\*.cs" "$dir\*.json" "$dir\*.razor")
+    foreach ($path in $found) {
+        $text = ([string]$path).Trim()
+        if ($text.Length -lt 3) { continue }
+        if ($text -notmatch '^[A-Za-z]:\\') { continue }
+        Say 'TOGGLE_FILE' $text
+        $hits++
         if ($hits -ge 12) { break }
     }
     if ($hits -ge 12) { break }
@@ -54,9 +51,6 @@ if ($hits -eq 0) { Say 'TOGGLE_FILE' 'none' }
 Say 'SWITCHES_CHANGED' '0'
 Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
 Say 'VERDICT' 'toggle_source_listed'
-$outFile = 'C:\ProgramData\TxSniper\order-toggles.txt'
-$dir = Split-Path -Parent $outFile
-if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 [Console]::Out.Flush()
 exit 0
 PS
@@ -69,32 +63,22 @@ ssh_opts=(
     -o ConnectionAttempts=1
 )
 {
-    echo "LOCAL_BEGIN"
-    echo "LOCAL_END"
-    ready=0
-    for attempt in 1 2 3 4 5 6; do
-        if timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" 'cmd /c echo SSH_OK' | tr -d '\r' | grep -q 'SSH_OK'; then
-            ready=1
-            echo "SSH_READY $attempt"
-            break
-        fi
-        echo "SSH_WAIT $attempt"
-        sleep 5
-    done
-    if [[ "$ready" -ne 1 ]]; then
-        echo "VERDICT ssh_not_ready"
-        echo "result: Windows SSH is not answering. No switch was changed. No order was sent."
+    echo "POWERSHELL_COPY"
+    if ! timeout 30 sshpass -f "$PASSFILE" scp "${ssh_opts[@]}" "$PS1" "$WIN_HOST:C:/ProgramData/TxSniper/find-order-toggles.ps1"; then
+        echo "VERDICT copy_failed"
+        echo "result: the search file was not copied to Windows. No switch was changed. No order was sent."
         exit 0
     fi
+    echo "POWERSHELL_BEGIN"
     timeout 90 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
-        powershell -NoProfile -NonInteractive -Command - < "$PS1" || true
-} | tee "$RECEIPT"
+        'powershell -NoProfile -NonInteractive -File C:\ProgramData\TxSniper\find-order-toggles.ps1' || true
+} 2>&1 | tee "$RECEIPT"
 echo "receipt: $RECEIPT"
 if grep -a -q 'VERDICT toggle_source_listed' "$RECEIPT"; then
     echo "result: the toggle source search finished. No switch was changed. No order was sent."
     exit 0
 fi
-if grep -a -q 'VERDICT ssh_not_ready' "$RECEIPT"; then
+if grep -a -q 'VERDICT copy_failed' "$RECEIPT"; then
     exit 0
 fi
 echo "result: the toggle source search did not finish. No switch was changed. No order was sent."
