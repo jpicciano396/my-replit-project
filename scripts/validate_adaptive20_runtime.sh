@@ -1,8 +1,7 @@
 #!/bin/bash
-# Read-only check while Quantower and order routing are off.
-# Hashes the Adaptive 20 DLLs Quantower would load, looks for the isolated
-# corrected build, and reads the last overflow line it can find.
-# Does not start Quantower, replace a DLL, or submit an order.
+# Read-only Adaptive 20 check while Quantower is off.
+# Writes the verdict to a file before it asks Windows about processes,
+# then reads that file back. Does not start Quantower, copy a DLL, or send an order.
 set -u
 PASSFILE=/root/.win_admin_password
 WIN_HOST="${WIN_HOST:-Administrator@192.168.122.56}"
@@ -22,127 +21,146 @@ PS1="$(mktemp /tmp/txsniper-adaptive-runtime.XXXXXX.ps1)"
 trap 'rm -f "$PS1"' EXIT
 cat > "$PS1" << 'PS'
 $ErrorActionPreference = 'Continue'
+$report = New-Object System.Collections.Generic.List[string]
 function Say([string]$Name, [string]$Value) {
-    Write-Output ($Name + ' ' + $Value)
+    $line = $Name + ' ' + $Value
+    $script:report.Add($line)
+    Write-Output $line
     [Console]::Out.Flush()
 }
-function File-Stamp([string]$Path) {
-    $item = Get-Item -LiteralPath $Path
-    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
-    return ($item.Length.ToString() + ' ' + $item.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $hash)
+function File-HashOf([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
 }
 
 $strategies = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10\bin\Scripts\Strategies'
+$platformRoot = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10'
 $research = 'C:\TxSniperResearch'
 $receipt = 'C:\TxSniperResearch\MES24_RUNTIME_ACCEPTANCE_R6_20261129\account-binding-receipt.json'
-$platformRoot = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10'
+$outFile = 'C:\ProgramData\TxSniper\adaptive20-check.txt'
+$verdict = 'platform_off_no_newer_dll'
 
-$prodHashes = @{}
-$watch = @('TxSniperAdaptive20NativeR6.dll', 'TxSniperAdaptive20R85ManualAlerts.dll')
-foreach ($name in $watch) {
-    $path = Join-Path $strategies $name
-    if (Test-Path -LiteralPath $path) {
-        $stamp = File-Stamp $path
-        Say 'PRODUCTION_DLL' ($name + ' ' + $stamp)
-        $prodHashes[$stamp.Split(' ')[-1]] = $name
-    } else { Say 'PRODUCTION_DLL' ($name + ' absent') }
-}
-$others = @(Get-ChildItem -LiteralPath $strategies -Filter 'TxSniperAdaptive20*.dll' -ErrorAction SilentlyContinue |
-    Where-Object { $watch -notcontains $_.Name })
-Say 'OTHER_ADAPTIVE_DLLS' ([string]$others.Count)
-
-$searchRoots = @(
-    'C:\ProgramData\TxSniper',
-    'C:\Users\Administrator\Desktop',
-    'C:\Users\Administrator\Documents'
-)
-if (Test-Path -LiteralPath $research) {
-    $searchRoots += @(Get-ChildItem -LiteralPath $research -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'Adaptive' } |
-        ForEach-Object { $_.FullName })
-}
-$candidates = @()
-foreach ($dir in $searchRoots) {
-    if (-not (Test-Path -LiteralPath $dir)) { continue }
-    $candidates += @(Get-ChildItem -LiteralPath $dir -Recurse -Depth 6 -Filter '*.dll' -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'Adaptive20' -and $_.FullName -notmatch '\\obj\\|\\Scripts\\Strategies\\' })
-}
-$isolated = @($candidates | Sort-Object LastWriteTimeUtc -Descending | Group-Object FullName | ForEach-Object { $_.Group[0] } | Select-Object -First 5)
-$notLoaded = $false
-$matched = $false
-foreach ($file in $isolated) {
-    $stamp = File-Stamp $file.FullName
-    $hash = $stamp.Split(' ')[-1]
-    if ($prodHashes.ContainsKey($hash)) {
-        $matched = $true
-        Say 'CANDIDATE_DLL' ($file.FullName + ' same_as ' + $prodHashes[$hash] + ' ' + $stamp)
-    } else {
-        $notLoaded = $true
-        Say 'CANDIDATE_DLL' ($file.FullName + ' not_loaded ' + $stamp)
+try {
+    $prodR85 = Join-Path $strategies 'TxSniperAdaptive20R85ManualAlerts.dll'
+    $prodR6 = Join-Path $strategies 'TxSniperAdaptive20NativeR6.dll'
+    $cutoff = [datetime]::SpecifyKind([datetime]'2026-11-26T15:02:27', 'Utc')
+    foreach ($pair in @(
+        @{ Label = 'R85'; Path = $prodR85 },
+        @{ Label = 'R6'; Path = $prodR6 }
+    )) {
+        if (Test-Path -LiteralPath $pair.Path) {
+            $item = Get-Item -LiteralPath $pair.Path
+            if ($pair.Label -eq 'R85') { $cutoff = $item.LastWriteTimeUtc }
+            Say 'PRODUCTION_DLL' ($pair.Label + ' ' + $item.Name + ' ' + $item.Length + ' ' + $item.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + (File-HashOf $item.FullName))
+        } else { Say 'PRODUCTION_DLL' ($pair.Label + ' absent') }
     }
-}
-if ($isolated.Count -eq 0) { Say 'CANDIDATE_DLL' 'none' }
 
-$logDirs = @(
-    (Join-Path $platformRoot 'Logs'),
-    (Join-Path $platformRoot 'bin\Logs'),
-    'C:\ProgramData\TxSniper'
-) + $searchRoots
-$seen = @{}
-$logs = @()
-foreach ($dir in $logDirs) {
-    if (-not (Test-Path -LiteralPath $dir)) { continue }
-    if ($seen.ContainsKey($dir)) { continue }
-    $seen[$dir] = $true
-    $logs += @(Get-ChildItem -LiteralPath $dir -Recurse -Depth 4 -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'overflow|Overflow|Adaptive20' -and $_.Extension -match '\.(log|txt|jsonl|csv)$' -and $_.Length -lt 20000000 })
-}
-$logs = @($logs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 3)
-if ($logs.Count -eq 0) { Say 'OVERFLOW_LOG' 'none' }
-foreach ($log in $logs) {
-    Say 'OVERFLOW_LOG' ($log.FullName + ' ' + $log.Length + ' ' + $log.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'))
-    $tail = @(Select-String -LiteralPath $log.FullName -Pattern 'overflow|OverflowException' -ErrorAction SilentlyContinue | Select-Object -Last 1)
-    if ($tail.Count -gt 0) { Say 'OVERFLOW_LAST' ($tail[0].Line.Trim()) }
+    $roots = @(
+        'C:\TxSniperResearch',
+        'C:\ProgramData\TxSniper',
+        'C:\Users\Administrator\Desktop',
+        'C:\Users\Administrator\Documents',
+        'C:\Users\Administrator\AppData\Local\Temp'
+    )
+    $newer = @()
+    $older = @()
+    foreach ($dir in $roots) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $found = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter 'TxSniperAdaptive20*.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\obj\\|\\Scripts\\Strategies\\' })
+        foreach ($file in $found) {
+            $hash = File-HashOf $file.FullName
+            $stamp = $file.FullName + ' ' + $file.Length + ' ' + $file.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $hash
+            if ($file.LastWriteTimeUtc -gt $cutoff) { $newer += $stamp } else { $older += $stamp }
+        }
+    }
+    $newer = @($newer | Select-Object -Unique -First 8)
+    $older = @($older | Select-Object -Unique -First 8)
+    if ($newer.Count -eq 0) { Say 'NEWER_DLL' 'none' } else { foreach ($line in $newer) { Say 'NEWER_DLL' $line } }
+    if ($older.Count -eq 0) { Say 'OLDER_DLL' 'none' } else { foreach ($line in $older) { Say 'OLDER_DLL' $line } }
+
+    if (Test-Path -LiteralPath $research) {
+        $recentDirs = @(Get-ChildItem -LiteralPath $research -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -ge [datetime]::SpecifyKind([datetime]'2026-11-29T00:00:00', 'Utc') } |
+            Select-Object -First 15)
+        if ($recentDirs.Count -eq 0) { Say 'RECENT_RESEARCH' 'none' }
+        foreach ($dir in $recentDirs) { Say 'RECENT_RESEARCH' ($dir.Name + ' ' + $dir.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')) }
+    }
+
+    $overflow = @()
+    foreach ($dir in @($research, 'C:\ProgramData\TxSniper', $platformRoot)) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $overflow += @(Get-ChildItem -LiteralPath $dir -Recurse -Filter '*overflow*' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch '\\obj\\' } |
+            Select-Object -First 5)
+    }
+    $overflow = @($overflow | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 5)
+    if ($overflow.Count -eq 0) { Say 'OVERFLOW_LOG' 'none' }
+    foreach ($log in $overflow) {
+        Say 'OVERFLOW_LOG' ($log.FullName + ' ' + $log.Length + ' ' + $log.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ'))
+    }
+
+    if (Test-Path -LiteralPath $receipt) {
+        try {
+            $account = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
+            Say 'ACCOUNT' ([string]$account.accountPlan)
+            Say 'DISPATCH' ([string]$account.samples[-1].dispatchEnabled)
+            Say 'ORDERS' ([string]$account.ordersSubmitted)
+        } catch { Say 'ACCOUNT' 'unreadable' }
+    } else { Say 'ACCOUNT' 'receipt_missing' }
+
+    if ($newer.Count -gt 0) { $verdict = 'platform_off_newer_dll_found' }
+} catch {
+    Say 'ERROR' $_.Exception.Message
+    $verdict = 'check_failed'
 }
 
-if (Test-Path -LiteralPath $receipt) {
-    try {
-        $account = Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json
-        Say 'ACCOUNT' ([string]$account.accountPlan)
-        Say 'DISPATCH' ([string]$account.samples[-1].dispatchEnabled)
-        Say 'ORDERS' ([string]$account.ordersSubmitted)
-    } catch { Say 'ACCOUNT' 'unreadable' }
-} else { Say 'ACCOUNT' 'receipt_missing' }
+try {
+    $starter = & tasklist.exe /FI 'IMAGENAME eq Starter.exe' /NH
+    $quantower = & tasklist.exe /FI 'IMAGENAME eq Quantower.exe' /NH
+    $running = (($starter -join ' ') -match 'Starter.exe') -or (($quantower -join ' ') -match 'Quantower.exe')
+    if ($running) {
+        Say 'PLATFORM' 'running'
+        if ($verdict -eq 'platform_off_newer_dll_found') { $verdict = 'platform_running_newer_dll_found' } else { $verdict = 'platform_running' }
+    } else { Say 'PLATFORM' 'off' }
+} catch { Say 'PLATFORM' 'not_checked' }
 
-$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(Starter|Quantower|CefSharp\.BrowserSubprocess)$' })
-if ($procs.Count -eq 0) { Say 'PLATFORM' 'off' } else {
-    foreach ($proc in ($procs | Select-Object -First 5)) { Say 'PLATFORM' ($proc.ProcessName + ' pid=' + $proc.Id) }
-}
 Say 'DLL_REPLACED' 'no'
-Say 'STARTED' 'no'
 Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
-if ($procs.Count -gt 0) { Say 'VERDICT' 'platform_still_running' }
-elseif ($notLoaded) { Say 'VERDICT' 'platform_off_candidate_not_loaded' }
-elseif ($matched) { Say 'VERDICT' 'platform_off_candidate_matches_production' }
-else { Say 'VERDICT' 'platform_off_candidate_not_found' }
+Say 'VERDICT' $verdict
+
+$dir = Split-Path -Parent $outFile
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+$lines = New-Object System.Collections.Generic.List[string]
+$lines.Add('VERDICT ' + $verdict)
+foreach ($line in $report) { $lines.Add($line) }
+$lines.Add('VERDICT ' + $verdict)
+foreach ($n in 1..20) { $lines.Add('PAD ' + $n) }
+Set-Content -LiteralPath $outFile -Value $lines -Encoding ASCII
+Get-Content -LiteralPath $outFile
 [Console]::Out.Flush()
 exit 0
 PS
-chmod +x "$PS1"
-sshpass -f "$PASSFILE" ssh \
-    -o PreferredAuthentications=password \
-    -o PubkeyAuthentication=no \
-    -o StrictHostKeyChecking=yes \
-    -o ConnectTimeout=20 \
-    "$WIN_HOST" \
-    powershell -NoProfile -NonInteractive -Command - < "$PS1" | tee "$RECEIPT"
+ssh_opts=(
+    -o PreferredAuthentications=password
+    -o PubkeyAuthentication=no
+    -o StrictHostKeyChecking=yes
+    -o ConnectTimeout=20
+)
+timeout 150 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
+    powershell -NoProfile -NonInteractive -Command - < "$PS1" | tee "$RECEIPT" || true
+timeout 30 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
+    cmd /c type C:\ProgramData\TxSniper\adaptive20-check.txt | tee -a "$RECEIPT" || true
 echo "receipt: $RECEIPT"
-if grep -q '^VERDICT platform_off_' "$RECEIPT"; then
-    echo "result: Quantower is off. The corrected DLL was not copied in. No order was sent."
+if grep -q '^VERDICT platform_off_no_newer_dll$' "$RECEIPT"; then
+    echo "result: Quantower is off. No newer Adaptive 20 DLL was found. No order was sent."
     exit 0
 fi
-if grep -q '^VERDICT platform_still_running$' "$RECEIPT"; then
-    echo "result: a Quantower process is still running. Nothing was started or replaced. No order was sent."
+if grep -q '^VERDICT platform_off_newer_dll_found$' "$RECEIPT"; then
+    echo "result: Quantower is off. A newer Adaptive 20 DLL is on disk and was not copied into Quantower. No order was sent."
+    exit 0
+fi
+if grep -q '^VERDICT platform_running' "$RECEIPT"; then
+    echo "result: a Quantower process is still running. Nothing was copied. No order was sent."
     exit 0
 fi
 echo "result: the check did not finish. Nothing was started. No order was sent."

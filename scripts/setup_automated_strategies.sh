@@ -60,11 +60,15 @@ if (Test-Path -LiteralPath $research) {
     if ($projects.Count -eq 0) { Say 'STRATEGY_PROJECT' 'none' }
 }
 
-$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -eq 'Starter.exe' -and $_.ExecutablePath -like '*TxSniper_Quantower_Compat*' })
-if ($procs.Count -gt 0) { Say 'QUANTOWER' ('running pid=' + $procs[0].ProcessId) } else { Say 'QUANTOWER' 'not_running' }
 Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
 Say 'VERDICT' 'wrong_builds_removed'
+foreach ($n in 1..20) { Say 'PAD' ([string]$n) }
+try {
+    $starter = & tasklist.exe /FI 'IMAGENAME eq Starter.exe' /NH
+    if (($starter -join ' ') -match 'Starter.exe') { Say 'QUANTOWER' 'running' } else { Say 'QUANTOWER' 'not_running' }
+} catch { Say 'QUANTOWER' 'not_checked' }
+Say 'VERDICT' 'wrong_builds_removed'
+foreach ($n in 1..20) { Say 'PAD' ([string]$n) }
 [Console]::Out.Flush()
 exit 0
 PS
