@@ -1,6 +1,7 @@
 #!/bin/bash
 # Close Quantower, copy the corrected Adaptive 20 R85 DLL, and keep the copy
-# if Windows opens Quantower again. Does not start Quantower and does not send an order.
+# if Windows opens Quantower again. The copy runs outside the SSH session.
+# Does not start Quantower and does not send an order.
 set -u
 PASSFILE=/root/.win_admin_password
 WIN_HOST="${WIN_HOST:-Administrator@192.168.122.56}"
@@ -18,7 +19,8 @@ if ! command -v sshpass >/dev/null 2>&1; then
 fi
 
 PS1="$(mktemp /tmp/txsniper-adaptive-replace.XXXXXX.ps1)"
-trap 'rm -f "$PS1"' EXIT
+CMD="$(mktemp /tmp/txsniper-adaptive-replace.XXXXXX.cmd)"
+trap 'rm -f "$PS1" "$CMD"' EXIT
 cat > "$PS1" << EOF
 \$ErrorActionPreference = 'Continue'
 \$runId = '$RUN_ID'
@@ -33,6 +35,11 @@ function Save([string]\$Verdict) {
     \$all.Add('VERDICT ' + \$Verdict)
     Set-Content -LiteralPath \$outFile -Value \$all -Encoding ASCII
 }
+trap {
+    Say 'ERROR' \$_.Exception.Message
+    Save 'script_error'
+    exit 0
+}
 function Stop-Image([string]\$Image) {
     \$psi = New-Object System.Diagnostics.ProcessStartInfo
     \$psi.FileName = 'taskkill.exe'
@@ -46,8 +53,6 @@ function Stop-Image([string]\$Image) {
     \$proc.WaitForExit()
     if (\$text.Length -gt 0) { Say 'TASKKILL' (\$Image + ' ' + \$text) }
 }
-Start-Sleep -Seconds 1
-& schtasks.exe /Delete /TN TxSniperReplaceR85 /F | Out-Null
 Say 'RUN' \$runId
 Save 'running'
 \$candidate = 'C:\TxSniperResearch\MES21U_VALIDATION_20261129\Adaptive20NumericGuard\bin\Release\net10.0-windows\TxSniperAdaptive20R85ManualAlerts.dll'
@@ -110,6 +115,31 @@ Say 'DLL_REPLACED' 'no'
 Save 'copy_failed_quantower_restarted'
 exit 0
 EOF
+printf '%s\r\n' \
+    '@echo off' \
+    'echo LAUNCHED> C:\ProgramData\TxSniper\replace-r85-launch.txt' \
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\TxSniper\replace-r85.ps1 >> C:\ProgramData\TxSniper\replace-r85-launch.txt 2>&1' \
+    'echo EXITCODE %ERRORLEVEL%>> C:\ProgramData\TxSniper\replace-r85-launch.txt' \
+    > "$CMD"
+
+ENC="$(python3 - "$CMD" << 'PY'
+import base64, sys
+script = r"""
+$launch = 'C:\ProgramData\TxSniper\replace-r85-launch.txt'
+if (Test-Path -LiteralPath $launch) { Remove-Item -LiteralPath $launch -Force }
+$cmd = 'C:\Windows\System32\cmd.exe /c C:\ProgramData\TxSniper\replace-r85.cmd'
+try {
+  $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }
+  Write-Output ('PROCESS_ID ' + $r.ProcessId + ' RETURN ' + $r.ReturnValue)
+} catch {
+  Write-Output ('CIM_ERROR ' + $_.Exception.Message)
+  $r2 = ([wmiclass]'Win32_Process').Create($cmd)
+  Write-Output ('PROCESS_ID ' + $r2.ProcessId + ' RETURN ' + $r2.ReturnValue)
+}
+"""
+sys.stdout.write(base64.b64encode(script.encode("utf-16le")).decode("ascii"))
+PY
+)"
 
 ssh_opts=(
     -o PreferredAuthentications=password
@@ -121,6 +151,7 @@ ssh_opts=(
 ssh_try() {
     timeout 25 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" "$@"
 }
+final_verdict='VERDICT (dll_replaced_dispatch_off|already_replaced|copy_failed_quantower_restarted|refused_dispatch_not_off|candidate_missing|production_missing|candidate_hash_changed|production_hash_changed|script_error)'
 
 {
     echo "RUN $RUN_ID"
@@ -143,21 +174,34 @@ ssh_try() {
         echo "VERDICT copy_failed"
         exit 0
     fi
+    if ! timeout 30 sshpass -f "$PASSFILE" scp "${ssh_opts[@]}" "$CMD" "$WIN_HOST:C:/ProgramData/TxSniper/replace-r85.cmd"; then
+        echo "VERDICT copy_failed"
+        exit 0
+    fi
+    if ssh_try "findstr /C:$RUN_ID C:\\ProgramData\\TxSniper\\replace-r85.ps1" | tr -d '\r' | grep -q "$RUN_ID"; then
+        echo "PS1_PRESENT $RUN_ID"
+    else
+        echo "VERDICT ps1_missing"
+        exit 0
+    fi
     echo "TASK_CREATE"
-    ssh_try 'schtasks /Create /TN TxSniperReplaceR85 /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\TxSniper\replace-r85.ps1" /SC ONCE /ST 00:00 /F & schtasks /Run /TN TxSniperReplaceR85' || true
+    ssh_try "powershell -NoProfile -NonInteractive -EncodedCommand $ENC" || true
     echo "TASK_STARTED $RUN_ID"
     found=0
-    poll=""
-    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do
         sleep 5
         poll="$(ssh_try 'cmd /c type C:\ProgramData\TxSniper\adaptive20-replace.txt' 2>/dev/null || true)"
         clean="$(printf '%s\n' "$poll" | tr -d '\r')"
-        if printf '%s\n' "$clean" | grep -q "RUN $RUN_ID" && printf '%s\n' "$clean" | grep -Eq 'VERDICT (dll_replaced_dispatch_off|already_replaced|copy_failed_quantower_restarted|refused_dispatch_not_off|candidate_missing|production_missing|candidate_hash_changed|production_hash_changed)'; then
+        if printf '%s\n' "$clean" | grep -q "RUN $RUN_ID" && printf '%s\n' "$clean" | grep -Eq "$final_verdict"; then
             printf '%s\n' "$clean"
             found=1
             break
         fi
         echo "RESULT_WAIT $attempt"
+        if [[ "$attempt" == "2" || "$attempt" == "6" || "$attempt" == "12" ]]; then
+            echo "LAUNCH_LOG"
+            ssh_try 'cmd /c type C:\ProgramData\TxSniper\replace-r85-launch.txt' 2>/dev/null || true
+        fi
     done
 } 2>&1 | tee "$RECEIPT"
 echo "receipt: $RECEIPT"
@@ -167,6 +211,10 @@ if grep -a -q 'VERDICT ssh_not_ready' "$RECEIPT"; then
 fi
 if grep -a -q 'VERDICT copy_failed' "$RECEIPT"; then
     echo "result: the copy program was not placed on Windows. The DLL was not copied. No order was sent."
+    exit 0
+fi
+if grep -a -q 'VERDICT ps1_missing' "$RECEIPT"; then
+    echo "result: the copy program on Windows does not contain this run. The DLL was not copied. No order was sent."
     exit 0
 fi
 if grep -a -q 'VERDICT dll_replaced_dispatch_off' "$RECEIPT"; then
@@ -185,5 +233,9 @@ if grep -a -q 'VERDICT refused_dispatch_not_off' "$RECEIPT"; then
     echo "result: order dispatch is not off, so the DLL was not copied. No order was sent."
     exit 0
 fi
-echo "result: the copy task did not report this run. The DLL was not copied. No order was sent."
+if grep -a -q 'VERDICT script_error' "$RECEIPT"; then
+    echo "result: the copy program reported an error before the DLL was copied. No order was sent."
+    exit 0
+fi
+echo "result: the copy program did not report this run. The DLL was not copied. No order was sent."
 exit 0
