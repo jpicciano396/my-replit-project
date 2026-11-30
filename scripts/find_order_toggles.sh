@@ -7,19 +7,9 @@ WIN_HOST="${WIN_HOST:-Administrator@192.168.122.56}"
 RECEIPT_DIR=/var/log/txsniper
 mkdir -p "$RECEIPT_DIR"
 RECEIPT="$RECEIPT_DIR/order-toggles-$(date -u +%Y%m%dT%H%M%SZ).txt"
-exec > >(tee "$RECEIPT") 2>&1
-
-echo "LOCAL_BEGIN"
-if command -v rg >/dev/null 2>&1; then
-    timeout 25 rg -l -F "Broker auto-routing" /var/www /opt /srv /root /home 2>/dev/null | head -n 20 || true
-else
-    timeout 25 grep -R -l -F "Broker auto-routing" /var/www /opt /srv /root /home 2>/dev/null | head -n 20 || true
-fi
-echo "LOCAL_END"
 
 if [[ ! -f "$PASSFILE" ]]; then
     echo "VERDICT password_file_missing"
-    echo "receipt: $RECEIPT"
     echo "result: the Windows password file is missing. No switch was changed. No order was sent."
     exit 0
 fi
@@ -35,40 +25,38 @@ function Say([string]$Name, [string]$Value) {
     Write-Output ($Name + ' ' + $Value)
     [Console]::Out.Flush()
 }
+Say 'SEARCH' 'started'
 $roots = @(
     'C:\TxSniperResearch\DashboardDevelopmentWorkspace',
     'C:\TxSniperResearch\DEVELOPMENT_CONSOLE_WINDOWS_R2',
     'C:\TxSniperResearch\MES21T_MFF_OPERATOR_UI_20261128',
-    'C:\TxSniperResearch\MES24_OPS_R3',
-    'C:\ProgramData\TxSniper'
+    'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10'
 )
-if (Test-Path -LiteralPath 'C:\TxSniperResearch') {
-    $roots += @(Get-ChildItem -LiteralPath 'C:\TxSniperResearch' -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match 'UI|Dashboard|Console|Operator' } |
-        ForEach-Object { $_.FullName })
-}
-$seen = @{}
+$masks = @('*.html', '*.js', '*.tsx', '*.ts', '*.cs', '*.json', '*.razor', '*.xaml', '*.vue')
 $hits = 0
 foreach ($dir in $roots) {
+    Say 'SCAN' $dir
     if (-not (Test-Path -LiteralPath $dir)) { Say 'SKIP' $dir; continue }
-    if ($seen.ContainsKey($dir)) { continue }
-    $seen[$dir] = $true
-    $files = @(Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -match '\.(html|js|tsx|ts|cs|json|css)$' -and $_.Length -lt 4000000 })
-    foreach ($file in $files) {
-        $match = @(Select-String -LiteralPath $file.FullName -Pattern 'Broker auto-routing|Automatic routing is not configured|AUTOMATIC ORDER ROUTING' -ErrorAction SilentlyContinue | Select-Object -First 3)
-        if ($match.Count -eq 0) { continue }
-        Say 'TOGGLE_FILE' $file.FullName
-        foreach ($line in $match) { Say 'TOGGLE_LINE' ($line.LineNumber.ToString() + ' ' + $line.Line.Trim()) }
-        $hits++
-        if ($hits -ge 8) { break }
+    foreach ($mask in $masks) {
+        $pattern = Join-Path $dir $mask
+        $found = @(& findstr.exe /s /m /c:"Broker auto-routing" /c:"AUTOMATIC ORDER ROUTING" /c:"ORDER-REVIEW PERMISSION" $pattern 2>$null)
+        foreach ($path in $found) {
+            if ([string]::IsNullOrWhiteSpace($path)) { continue }
+            Say 'TOGGLE_FILE' $path.Trim()
+            $hits++
+            if ($hits -ge 12) { break }
+        }
+        if ($hits -ge 12) { break }
     }
-    if ($hits -ge 8) { break }
+    if ($hits -ge 12) { break }
 }
 if ($hits -eq 0) { Say 'TOGGLE_FILE' 'none' }
 Say 'SWITCHES_CHANGED' '0'
 Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
 Say 'VERDICT' 'toggle_source_listed'
+$outFile = 'C:\ProgramData\TxSniper\order-toggles.txt'
+$dir = Split-Path -Parent $outFile
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 [Console]::Out.Flush()
 exit 0
 PS
@@ -80,25 +68,33 @@ ssh_opts=(
     -o ConnectTimeout=8
     -o ConnectionAttempts=1
 )
-ready=0
-for attempt in 1 2 3 4 5 6; do
-    if timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" 'cmd /c echo SSH_OK' | tr -d '\r' | grep -q 'SSH_OK'; then
-        ready=1
-        break
+{
+    echo "LOCAL_BEGIN"
+    echo "LOCAL_END"
+    ready=0
+    for attempt in 1 2 3 4 5 6; do
+        if timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" 'cmd /c echo SSH_OK' | tr -d '\r' | grep -q 'SSH_OK'; then
+            ready=1
+            echo "SSH_READY $attempt"
+            break
+        fi
+        echo "SSH_WAIT $attempt"
+        sleep 5
+    done
+    if [[ "$ready" -ne 1 ]]; then
+        echo "VERDICT ssh_not_ready"
+        echo "result: Windows SSH is not answering. No switch was changed. No order was sent."
+        exit 0
     fi
-    sleep 5
-done
-if [[ "$ready" -ne 1 ]]; then
-    echo "VERDICT ssh_not_ready"
-    echo "receipt: $RECEIPT"
-    echo "result: Windows SSH is not answering. No switch was changed. No order was sent."
+    timeout 90 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
+        powershell -NoProfile -NonInteractive -Command - < "$PS1" || true
+} | tee "$RECEIPT"
+echo "receipt: $RECEIPT"
+if grep -a -q 'VERDICT toggle_source_listed' "$RECEIPT"; then
+    echo "result: the toggle source search finished. No switch was changed. No order was sent."
     exit 0
 fi
-timeout 120 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
-    powershell -NoProfile -NonInteractive -Command - < "$PS1" || true
-echo "receipt: $RECEIPT"
-if grep -q 'VERDICT toggle_source_listed' "$RECEIPT"; then
-    echo "result: the toggle source search finished. No switch was changed. No order was sent."
+if grep -a -q 'VERDICT ssh_not_ready' "$RECEIPT"; then
     exit 0
 fi
 echo "result: the toggle source search did not finish. No switch was changed. No order was sent."
