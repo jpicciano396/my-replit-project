@@ -1,6 +1,7 @@
 #!/bin/bash
-# Make the Automatic order routing and Automatic order execution switches operable.
-# Both stay off. Does not change order dispatch and does not send an order.
+# The owner is not locked out of the Automatic order routing or Automatic order
+# execution switches. Both stay off until the owner turns them on. Does not
+# change order dispatch and does not send an order.
 set -u
 RECEIPT_DIR=/var/log/txsniper
 mkdir -p "$RECEIPT_DIR"
@@ -63,8 +64,8 @@ def unlock_html(text):
         text,
     )
     notes = {
-        "mffAutomaticRoutingNote": "This switch stays off until you turn it on. The choice is kept in this browser. This page does not submit an order.",
-        "mffAutomaticExecutionNote": "This switch stays off until you turn it on. The choice is kept in this browser. This page does not submit an order.",
+        "mffAutomaticRoutingNote": "Owner control. Stays off until you turn it on. This page does not submit an order.",
+        "mffAutomaticExecutionNote": "Owner control. Stays off until you turn it on. This page does not submit an order.",
     }
     for note_id, note in notes.items():
         text = re.sub(
@@ -132,6 +133,8 @@ def walk_candidates():
                 continue
             if ".bak-" in name or name.endswith(".before.html"):
                 continue
+            if "/originals/" in dirpath.replace("\\", "/") + "/":
+                continue
             path = os.path.join(dirpath, name)
             try:
                 if os.path.getsize(path) > 5000000:
@@ -178,14 +181,9 @@ for path in candidates:
 served = gateway_targets(candidates)
 for path in served:
     emit("SERVED " + path)
-if served:
-    targets = served
-elif candidates:
-    targets = [max(candidates, key=lambda path: os.path.getmtime(path))]
+if not served:
     emit("SERVED none")
-else:
-    targets = []
-    emit("SERVED none")
+targets = list(dict.fromkeys(served + candidates))
 
 if not targets:
     emit("SWITCHES_CHANGED 0")
@@ -225,7 +223,7 @@ PY
 } 2>&1 | tee "$RECEIPT"
 echo "receipt: $RECEIPT"
 if grep -a -q 'VERDICT toggles_unlocked_off' "$RECEIPT"; then
-    echo "result: the Automatic order routing and Automatic order execution switches can be changed. Both start off. Reload the TxSniper dashboard. No order was sent."
+    echo "result: both switches are yours to change. They stay off until you turn them on. Reload the TxSniper dashboard. No order was sent."
     exit 0
 fi
 if grep -a -q 'VERDICT toggles_already_operable' "$RECEIPT"; then
