@@ -31,6 +31,10 @@
 //
 // The entry's attached stop is the only stop this strategy places. An entry
 // fill is held until that stop is working, for at most StopWorkingWindowMs.
+// A stop is cancelled, and flat is reported, only after a seen position is
+// gone, after the entry ends cancelled or refused with no trade, or after an
+// explicit flatten whose close has left the account flat. Trading calls run
+// on one pump thread. Event handlers only enqueue.
 
 using System;
 using System.Collections.Generic;
@@ -70,7 +74,17 @@ namespace MffBridge
         const int StopWorkingWindowMs = 2000;
         const double OneLot = 1d;
 
-        readonly object gate = new object();
+        enum EntryFinish
+        {
+            None,
+            Filled,
+            Cancelled,
+            Refused
+        }
+
+        readonly object inboxLock = new object();
+        readonly Queue<Action> inbox = new Queue<Action>();
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
         readonly Queue<Dictionary<string, string>> outbound = new Queue<Dictionary<string, string>>();
         readonly HashSet<string> nonces = new HashSet<string>();
         readonly HashSet<string> seenOrderIds = new HashSet<string>();
@@ -78,6 +92,7 @@ namespace MffBridge
 
         TcpListener listener;
         Thread acceptThread;
+        Thread pumpThread;
         Timer stopWindowTimer;
         Position watchedPosition;
         volatile bool running;
@@ -97,6 +112,10 @@ namespace MffBridge
         bool stopWindowElapsed;
         bool unprotectedReported;
         bool flatReported;
+        bool positionSeen;
+        bool entryTradeSeen;
+        bool flattenRequested;
+        EntryFinish entryFinish;
         bool closedPnlKnown;
         double closedPnl;
         string entryFillId;
@@ -161,15 +180,16 @@ namespace MffBridge
                 return;
             }
 
-            lock (this.gate)
+            this.armed = false;
+            foreach (Order order in Core.Instance.Orders)
             {
-                this.armed = false;
-                foreach (Order order in Core.Instance.Orders)
-                {
-                    if (!string.IsNullOrEmpty(order.Id))
-                        this.seenOrderIds.Add(order.Id);
-                }
+                if (!string.IsNullOrEmpty(order.Id))
+                    this.seenOrderIds.Add(order.Id);
             }
+
+            this.running = true;
+            this.pumpThread = new Thread(this.PumpLoop) { IsBackground = true, Name = "mff-bridge-pump" };
+            this.pumpThread.Start();
 
             Core.PositionAdded += this.OnPositionAdded;
             Core.PositionRemoved += this.OnPositionRemoved;
@@ -177,7 +197,6 @@ namespace MffBridge
             Core.Instance.OrderAdded += this.OnOrderAdded;
             Core.Instance.OrderRemoved += this.OnOrderRemoved;
 
-            this.running = true;
             IPAddress address;
             if (!IPAddress.TryParse(this.BindAddress, out address))
                 address = IPAddress.Any;
@@ -191,19 +210,93 @@ namespace MffBridge
         protected override void OnStop()
         {
             this.running = false;
-            lock (this.gate)
-            {
-                this.armed = false;
-                this.CancelStopWindowLocked();
-                this.UnwatchPositionLocked();
-            }
+            this.armed = false;
+            try { this.wake.Set(); } catch (ObjectDisposedException) { }
             try { this.listener?.Stop(); } catch (Exception) { }
+            if (this.pumpThread != null && Thread.CurrentThread != this.pumpThread)
+                this.pumpThread.Join(3000);
+            this.CancelStopWindowLocked();
+            this.UnwatchPositionLocked();
             Core.PositionAdded -= this.OnPositionAdded;
             Core.PositionRemoved -= this.OnPositionRemoved;
             Core.TradeAdded -= this.OnTradeAdded;
             Core.Instance.OrderAdded -= this.OnOrderAdded;
             Core.Instance.OrderRemoved -= this.OnOrderRemoved;
             base.OnStop();
+        }
+
+        // Quantower callbacks only enqueue. The pump thread is the only one that
+        // calls PlaceOrder, Cancel, or Close, so a callback cannot block on work
+        // the trading call is waiting to finish.
+        void Post(Action action)
+        {
+            if (action == null)
+                return;
+            if (Thread.CurrentThread == this.pumpThread)
+            {
+                action();
+                return;
+            }
+            lock (this.inboxLock)
+                this.inbox.Enqueue(action);
+            this.wake.Set();
+        }
+
+        void PumpLoop()
+        {
+            while (this.running)
+            {
+                this.wake.WaitOne(500);
+                this.Drain();
+            }
+            this.Drain();
+        }
+
+        void Drain()
+        {
+            while (true)
+            {
+                Action action;
+                lock (this.inboxLock)
+                {
+                    if (this.inbox.Count == 0)
+                        return;
+                    action = this.inbox.Dequeue();
+                }
+                try
+                {
+                    action();
+                }
+                catch (Exception ex)
+                {
+                    this.Log("Pump action failed: " + ex.Message, StrategyLoggingLevel.Error);
+                }
+            }
+        }
+
+        List<Dictionary<string, string>> RunOnPump(Func<List<Dictionary<string, string>>> work)
+        {
+            if (Thread.CurrentThread == this.pumpThread)
+                return work();
+            List<Dictionary<string, string>> replies = null;
+            Exception error = null;
+            var done = new ManualResetEventSlim(false);
+            this.Post(() =>
+            {
+                try { replies = work(); }
+                catch (Exception ex) { error = ex; }
+                finally
+                {
+                    try { done.Set(); } catch (ObjectDisposedException) { }
+                }
+            });
+            bool finished = done.WaitOne(5000);
+            done.Dispose();
+            if (!finished)
+                return new List<Dictionary<string, string>> { new Dictionary<string, string> { { "op", "error" }, { "reason", "pump_timeout" } } };
+            if (error != null)
+                throw error;
+            return replies ?? new List<Dictionary<string, string>>();
         }
 
         protected override void OnRemove()
@@ -255,9 +348,13 @@ namespace MffBridge
 
         List<Dictionary<string, string>> Handle(Dictionary<string, string> request)
         {
+            return this.RunOnPump(() => this.HandleOnPump(request));
+        }
+
+        List<Dictionary<string, string>> HandleOnPump(Dictionary<string, string> request)
+        {
             string op = Value(request, "op");
             var replies = new List<Dictionary<string, string>>();
-            lock (this.gate)
             {
                 if (op == "arm")
                 {
@@ -362,6 +459,10 @@ namespace MffBridge
             this.stopWindowElapsed = false;
             this.unprotectedReported = false;
             this.flatReported = false;
+            this.positionSeen = false;
+            this.entryTradeSeen = false;
+            this.flattenRequested = false;
+            this.entryFinish = EntryFinish.None;
             this.closedPnlKnown = false;
             this.exitFillId = null;
             this.CancelStopWindowLocked();
@@ -423,21 +524,31 @@ namespace MffBridge
 
         Dictionary<string, string> FlattenLocked()
         {
+            this.flattenRequested = true;
             this.armed = false;
             this.CancelStopWindowLocked();
-            foreach (Order order in this.OurOrders())
-            {
-                if (!IsWorking(order))
-                    continue;
-                TradingOperationResult cancel = order.Cancel();
-                if (cancel.Status == TradingOperationResultStatus.Failure)
-                    this.Log("Cancel refused: " + cancel.Message, StrategyLoggingLevel.Trading);
-            }
-            foreach (Position position in this.OurPositions())
+            Position[] positions = this.OurPositions();
+            bool closeRefused = false;
+            foreach (Position position in positions)
             {
                 TradingOperationResult close = position.Close();
                 if (close.Status == TradingOperationResultStatus.Failure)
+                {
+                    closeRefused = true;
                     this.Log("Close refused: " + close.Message, StrategyLoggingLevel.Trading);
+                }
+            }
+            if (closeRefused || this.OurPositions().Length > 0)
+                return new Dictionary<string, string> { { "op", "flatten_sent" } };
+            if (this.FillOrPositionCanStillAppear())
+            {
+                this.CancelWorkingEntriesLocked();
+                if (this.flatReported)
+                    return new Dictionary<string, string> { { "op", "flatten_sent" } };
+                Dictionary<string, string> pending = this.TryMakeFlatLocked();
+                if (pending != null)
+                    return pending;
+                return new Dictionary<string, string> { { "op", "flatten_sent" } };
             }
             if (this.flatReported)
                 return new Dictionary<string, string> { { "op", "flatten_sent" } };
@@ -447,21 +558,59 @@ namespace MffBridge
             return new Dictionary<string, string> { { "op", "flatten_sent" } };
         }
 
+        void CancelWorkingEntriesLocked()
+        {
+            foreach (Order order in this.OurOrders())
+            {
+                if (!IsWorking(order) || this.IsKnownStop(order))
+                    continue;
+                TradingOperationResult cancel = order.Cancel();
+                if (cancel.Status == TradingOperationResultStatus.Failure)
+                    this.Log("Entry cancel refused: " + cancel.Message, StrategyLoggingLevel.Trading);
+            }
+        }
+
         void OnOrderAdded(Order order)
         {
-            lock (this.gate)
-                this.NoteOrderLocked(order);
+            this.Post(() => this.NoteOrderLocked(order));
         }
 
         void OnOrderRemoved(Order order)
         {
-            lock (this.gate)
+            this.Post(() =>
             {
                 if (order == null || !this.Same(order.Account, order.Symbol))
                     return;
+                if (this.IsOurEntryOrder(order))
+                    this.NoteEntryFinished(order);
                 this.TryReleaseEntryFillLocked();
                 this.TryReportFlatLocked();
-            }
+            });
+        }
+
+        bool IsOurEntryOrder(Order order)
+        {
+            if (order == null || string.IsNullOrEmpty(order.Id) || this.IsKnownStop(order))
+                return false;
+            if (!string.IsNullOrEmpty(this.entryOrderId))
+                return order.Id == this.entryOrderId;
+            if (this.pendingLocalId == null)
+                return false;
+            return order.Side == this.pendingSide && order.TotalQuantity == OneLot;
+        }
+
+        void NoteEntryFinished(Order order)
+        {
+            if (string.IsNullOrEmpty(this.entryOrderId))
+                this.entryOrderId = order.Id;
+            if (this.entryFinish != EntryFinish.None)
+                return;
+            if (order.Status == OrderStatus.Filled)
+                this.entryFinish = EntryFinish.Filled;
+            else if (order.Status == OrderStatus.Cancelled)
+                this.entryFinish = EntryFinish.Cancelled;
+            else if (order.Status == OrderStatus.Refused)
+                this.entryFinish = EntryFinish.Refused;
         }
 
         void NoteOrderLocked(Order order)
@@ -476,8 +625,17 @@ namespace MffBridge
                 this.TryReleaseEntryFillLocked();
                 return;
             }
-            if (order.Status == OrderStatus.Refused)
+            if (order.Status == OrderStatus.Refused || order.Status == OrderStatus.Cancelled)
+            {
+                bool ours = this.pendingLocalId != null
+                    && order.Side == this.pendingSide
+                    && order.TotalQuantity == OneLot
+                    && (string.IsNullOrEmpty(this.entryOrderId) || this.entryOrderId == order.Id);
+                if (ours)
+                    this.NoteEntryFinished(order);
+                this.TryReportFlatLocked();
                 return;
+            }
             this.NoteEntryOrderLocked(order);
         }
 
@@ -504,10 +662,18 @@ namespace MffBridge
 
         void OnPositionAdded(Position position)
         {
-            lock (this.gate)
+            this.Post(() =>
             {
                 if (position == null || !this.Same(position.Account, position.Symbol))
                     return;
+                this.positionSeen = true;
+                if (this.flattenRequested)
+                {
+                    TradingOperationResult flattenClose = position.Close();
+                    if (flattenClose.Status == TradingOperationResultStatus.Failure)
+                        this.Log("Close refused: " + flattenClose.Message, StrategyLoggingLevel.Trading);
+                    return;
+                }
                 if (Math.Abs(position.Quantity) != OneLot)
                 {
                     TradingOperationResult close = position.Close();
@@ -521,12 +687,12 @@ namespace MffBridge
                     this.CloseUnprotectedLocked();
                 else
                     this.TryReleaseEntryFillLocked();
-            }
+            });
         }
 
         void OnPositionUpdated(Position position)
         {
-            lock (this.gate)
+            this.Post(() =>
             {
                 if (position == null || !this.Same(position.Account, position.Symbol))
                     return;
@@ -534,12 +700,12 @@ namespace MffBridge
                     return;
                 this.KeepOneStopLocked();
                 this.TryReleaseEntryFillLocked();
-            }
+            });
         }
 
         void OnTradeAdded(Trade trade)
         {
-            lock (this.gate)
+            this.Post(() =>
             {
                 if (trade == null)
                     return;
@@ -561,7 +727,7 @@ namespace MffBridge
                     this.entryFillHeld = false;
                     this.CancelStopWindowLocked();
                 }
-            }
+            });
         }
 
         void AdoptEntryOrderLocked(string orderId)
@@ -588,6 +754,7 @@ namespace MffBridge
         {
             if (this.entryFillReported || this.unprotectedReported)
                 return;
+            this.entryTradeSeen = true;
             if (!this.entryFillHeld)
             {
                 this.entryFillHeld = true;
@@ -626,10 +793,11 @@ namespace MffBridge
 
         void OnPositionRemoved(Position position)
         {
-            lock (this.gate)
+            this.Post(() =>
             {
-                if (position == null || !this.Same(position.Account, position.Symbol))
+                if (position == null || !this.Same(position.Account, position.Symbol) || this.flatReported)
                     return;
+                this.positionSeen = true;
                 if (this.watchedPosition == position)
                     this.UnwatchPositionLocked();
                 if (position.NetPnL != null)
@@ -637,9 +805,8 @@ namespace MffBridge
                     this.closedPnlKnown = true;
                     this.closedPnl = position.NetPnL.Value;
                 }
-                this.CancelWorkingStopsLocked();
                 this.TryReportFlatLocked();
-            }
+            });
         }
 
         void TryReleaseEntryFillLocked()
@@ -731,7 +898,7 @@ namespace MffBridge
 
         void OnStopWindow(object state)
         {
-            lock (this.gate)
+            this.Post(() =>
             {
                 if (this.stopWindowTimer != null)
                 {
@@ -740,7 +907,7 @@ namespace MffBridge
                 }
                 this.stopWindowElapsed = true;
                 this.TryReleaseEntryFillLocked();
-            }
+            });
         }
 
         void CancelStopWindowLocked()
@@ -888,11 +1055,33 @@ namespace MffBridge
                 this.outbound.Enqueue(flat);
         }
 
+        bool FillOrPositionCanStillAppear()
+        {
+            if (this.OurPositions().Length > 0)
+                return true;
+            if (this.positionSeen)
+                return false;
+            if (this.entryTradeSeen || this.entryFinish == EntryFinish.Filled)
+                return true;
+            if (this.entryFinish == EntryFinish.Cancelled || this.entryFinish == EntryFinish.Refused)
+                return false;
+            return this.pendingLocalId != null || !string.IsNullOrEmpty(this.entryOrderId);
+        }
+
+        bool FlatRulesMet()
+        {
+            if (this.OurPositions().Length > 0 || this.FillOrPositionCanStillAppear())
+                return false;
+            if (this.positionSeen)
+                return true;
+            if (!this.entryTradeSeen && (this.entryFinish == EntryFinish.Cancelled || this.entryFinish == EntryFinish.Refused))
+                return true;
+            return this.flattenRequested;
+        }
+
         Dictionary<string, string> TryMakeFlatLocked()
         {
-            if (this.flatReported || this.OurPositions().Length > 0)
-                return null;
-            if (this.pendingLocalId == null && string.IsNullOrEmpty(this.entryOrderId) && string.IsNullOrEmpty(this.exitFillId) && !this.entryFillReported && !this.unprotectedReported)
+            if (this.flatReported || !this.FlatRulesMet())
                 return null;
             this.CancelWorkingStopsLocked();
             if (this.AnyWorkingOrderLocked())
@@ -957,7 +1146,7 @@ namespace MffBridge
                 { "working", workingOrder ? "1" : "0" },
                 { "connected", connected ? "1" : "0" },
                 { "quote_epoch", this.QuoteEpoch().ToString(CultureInfo.InvariantCulture) },
-                { "provider_flat", (positions.Length == 0 && !workingOrder && !workingStop) ? "1" : "0" },
+                { "provider_flat", (positions.Length == 0 && !workingOrder && !workingStop && !this.FillOrPositionCanStillAppear()) ? "1" : "0" },
                 { "provider_order_id", Token(this.entryOrderId ?? "") },
                 { "stop_id", stop == null ? "" : Token(stop.Id) },
                 { "pnl_reported", "0" },
@@ -1034,6 +1223,10 @@ namespace MffBridge
             this.unprotectedReported = false;
             this.exitFillId = null;
             this.closedPnlKnown = false;
+            this.positionSeen = false;
+            this.entryTradeSeen = false;
+            this.flattenRequested = false;
+            this.entryFinish = EntryFinish.None;
         }
 
         static bool IsMes(string name)
