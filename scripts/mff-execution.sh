@@ -9,8 +9,11 @@
 #   mff-execution.sh fill|fill-event
 #   mff-execution.sh flatten|recover|quote|bridge-sync
 #
-# Provider ack, stop, fill, flatten, and snapshot lines come only from the
-# Quantower bridge (scripts/mff-bridge.cs) after HMAC-SHA256 verification.
+# Provider ack, stop, fill, exit, flatten, and snapshot lines come only from the
+# Quantower execution-bridge source (scripts/mff-bridge.cs) after HMAC-SHA256
+# verification. That strategy is not installed and is not loaded. This script
+# does not arm it and does not replace TxSniper MFF Account Telemetry R2 or
+# TxSniper MFF Order Confirmation.
 # Secret file: ${MFF_BRIDGE_SECRET_FILE:-$STATE_DIR/bridge.secret}
 # The secret is never passed on argv. Host ${MFF_BRIDGE_HOST:-127.0.0.1} port ${MFF_BRIDGE_PORT:-47721}.
 #
@@ -302,7 +305,7 @@ apply_bridge_line() {
         echo "rejected: provider order ${F[provider_order_id]} already tracked" >&2
         return 3
       fi
-      printf '%s\t%s\t%s\t%s\t%s\n' "${F[local_id]}" "-" "-" "-" "${F[provider_order_id]}" >>"$ORDERS"
+      printf '%s\tack\t-\t-\t%s\n' "${F[local_id]}" "${F[provider_order_id]}" >>"$ORDERS"
       setv PROVIDER_ORDER_ID "${F[provider_order_id]}"
       setv PROVIDER_WORKING "${F[working]:-1}"
       LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} ack"
@@ -320,6 +323,10 @@ apply_bridge_line() {
       [[ -n "${F[local_id]}" && -n "${F[price]}" && -n "${F[qty]}" && -n "${F[fill_id]}" ]] || return 3
       [[ "${F[local_id]}" == "$(get WORKING_ID)" ]] || return 3
       [[ "${F[qty]}" == "$MAX_QTY" || "${F[qty]}" == "1" || "${F[qty]}" == "1.0" ]] || return 3
+      if [[ "$(get POSITIONS 0)" == "1" ]]; then
+        echo "rejected: an entry fill cannot open or reverse a position that is already open" >&2
+        return 3
+      fi
       seen_order "${F[fill_id]}" && { echo "duplicate fill ${F[fill_id]}" >&2; return 3; }
       if [[ -z "${F[stop_id]}" || -z "$(get STOP_ID)" || "${F[stop_id]}" != "$(get STOP_ID)" ]]; then
         setv PROVIDER_FLAT 0
@@ -342,7 +349,26 @@ apply_bridge_line() {
       setv PROVIDER_FLAT 0
       if [[ -n "${F[price]}" ]]; then setv LAST_PRICE "${F[price]}"; fi
       LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} fill"
+      setv ENTRY_FILL_ID "${F[fill_id]}"
       log "fill ${F[fill_id]} ${F[local_id]} $(get POSITION_SIDE) 1 @${F[price]} stop=$(get STOP_ID)"
+      ;;
+    exit)
+      [[ -n "${F[local_id]}" && -n "${F[price]}" && -n "${F[qty]}" && -n "${F[fill_id]}" ]] || return 3
+      [[ "${F[local_id]}" == "$(get WORKING_ID)" || "${F[local_id]}" == "$(get POSITION_ORDER)" ]] || {
+        echo "rejected: exit fill ${F[fill_id]} is not the open local id" >&2
+        return 3
+      }
+      [[ "$(get POSITIONS 0)" == "1" ]] || {
+        echo "rejected: an exit fill cannot open a position" >&2
+        return 3
+      }
+      [[ "${F[qty]}" == "$MAX_QTY" || "${F[qty]}" == "1" || "${F[qty]}" == "1.0" ]] || return 3
+      seen_order "${F[fill_id]}" && { echo "duplicate exit ${F[fill_id]}" >&2; return 3; }
+      printf '%s\texit\t%s\n' "${F[fill_id]}" "${F[local_id]}" >>"$ORDERS"
+      setv EXIT_FILL_ID "${F[fill_id]}"
+      setv EXIT_PRICE "${F[price]}"
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} exit"
+      log "exit ${F[fill_id]} ${F[local_id]} @${F[price]} side=$(get POSITION_SIDE)"
       ;;
     unprotected)
       setv PROVIDER_FLAT 0
@@ -351,11 +377,26 @@ apply_bridge_line() {
       log "unprotected ${F[fill_id]:-} flatten required"
       ;;
     flat)
-      [[ "${F[confirmed]}" == "1" ]] || return 3
-      if [[ -n "${F[exit_fill_id]}" ]]; then
-        seen_order "${F[exit_fill_id]}" && { echo "duplicate exit ${F[exit_fill_id]}" >&2; return 3; }
-        printf '%s\texit\t%s\n' "${F[exit_fill_id]}" "$(get POSITION_ORDER)" >>"$ORDERS"
+      [[ "${F[confirmed]}" == "1" && -n "${F[local_id]}" ]] || return 3
+      if [[ -n "$(get WORKING_ID)" && "${F[local_id]}" != "$(get WORKING_ID)" ]]; then
+        echo "rejected: flat local id does not match the working entry" >&2
+        return 3
       fi
+      if [[ -n "$(get POSITION_ORDER)" && "${F[local_id]}" != "$(get POSITION_ORDER)" ]]; then
+        echo "rejected: flat local id does not match the open entry" >&2
+        return 3
+      fi
+      if [[ -n "${F[exit_fill_id]}" ]]; then
+        if awk -F'\t' -v id="${F[exit_fill_id]}" -v lid="${F[local_id]}" '$1==id && $2=="exit" && $3==lid {found=1} END{exit !found}' "$ORDERS"; then
+          :
+        elif seen_order "${F[exit_fill_id]}"; then
+          echo "duplicate exit ${F[exit_fill_id]}" >&2
+          return 3
+        else
+          printf '%s\texit\t%s\n' "${F[exit_fill_id]}" "${F[local_id]}" >>"$ORDERS"
+        fi
+      fi
+      printf '%s\tflat\t%s\n' "${F[local_id]}" "${F[exit_fill_id]:-}" >>"$ORDERS"
       if [[ "${F[pnl_reported]}" == "1" && -n "${F[pnl]}" ]]; then
         setv DAY_PNL "$(awk -v a="$(get DAY_PNL 0)" -v b="${F[pnl]}" 'BEGIN{printf "%.2f", a+b}')"
       fi
@@ -372,8 +413,11 @@ apply_bridge_line() {
       setv STOP_PRICE ""
       setv PROVIDER_FLAT 1
       setv POSITION_ORDER ""
+      setv ENTRY_FILL_ID ""
+      setv EXIT_FILL_ID ""
+      setv EXIT_PRICE ""
       LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} flat"
-      log "flatten ${F[exit_fill_id]:-} pnl_reported=${F[pnl_reported]:-0} day=$(get DAY_PNL)"
+      log "flatten ${F[local_id]} ${F[exit_fill_id]:-} pnl_reported=${F[pnl_reported]:-0} day=$(get DAY_PNL)"
       ;;
     snapshot)
       for k in positions working pnl connected quote_epoch provider_flat provider_order_id stop_id pnl_reported; do
@@ -403,7 +447,7 @@ apply_bridge_line() {
       else
         setv RECONCILED 1
         setv SNAPSHOT_OK 1
-        if [[ "$QUOTE_ONLY" != "1" ]]; then
+        if [[ "$QUOTE_ONLY" != "1" && "$KEEP_MODE" != "1" ]]; then
           setv MODE paused
         fi
         LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} snapshot"
@@ -469,6 +513,18 @@ roll_session
 
 case "$cmd" in
   commence)
+    KEEP_MODE=1
+    rc=0
+    pull_bridge snapshot op=snapshot || rc=$?
+    KEEP_MODE=0
+    if [[ "$rc" -ne 0 ]]; then
+      echo "refusing commence: provider snapshot was not verified. The bridge was not armed." >&2
+      exit "$rc"
+    fi
+    if [[ " $LAST_BRIDGE_OPS " == *snapshot_mismatch* ]]; then
+      echo "refusing commence: provider snapshot does not match. The bridge was not armed." >&2
+      exit 4
+    fi
     pull_bridge armed op=arm || exit $?
     setv MODE running
     save_state
@@ -538,10 +594,27 @@ case "$cmd" in
     fi
     token_ok "$signal_id" || { echo "signal id has characters the bridge cannot sign" >&2; exit 2; }
     token_ok "$price" || { echo "price has characters the bridge cannot sign" >&2; exit 2; }
-    local_id="ord-$(date +%s)-$RANDOM"
-    # The protective stop is required. A local id is allocated here and is not a provider id.
     stop_price="${6:?stop_price}"
     token_ok "$stop_price" || { echo "stop price has characters the bridge cannot sign" >&2; exit 2; }
+    KEEP_MODE=1
+    rc=0
+    pull_bridge snapshot op=snapshot || rc=$?
+    KEEP_MODE=0
+    if [[ "$rc" -ne 0 ]]; then
+      echo "entry refused: provider snapshot was not verified. No order was signed." >&2
+      exit "$rc"
+    fi
+    if [[ " $LAST_BRIDGE_OPS " == *snapshot_mismatch* ]]; then
+      echo "entry refused: provider snapshot does not match. No order was signed." >&2
+      exit 4
+    fi
+    reason="$(block_reason "$risk")"
+    if [[ -n "$reason" ]]; then
+      log "reject signal $signal_id $strategy $side after snapshot : $reason"
+      echo "rejected: $reason" >&2
+      exit 3
+    fi
+    local_id="ord-$(date +%s)-$RANDOM"
     prev_provider="$(get PROVIDER_ORDER_ID)"
     prev_stop="$(get STOP_ID)"
     rc=0
@@ -645,6 +718,7 @@ case "$cmd" in
     echo "connected=$(get CONNECTED) reconciled=$(get RECONCILED) data_age=${age}s quote=$(get LAST_PRICE)"
     echo "positions=$(get POSITIONS)/$MAX_POSITIONS side=$(get POSITION_SIDE) qty=$(get POSITION_QTY) entry=$(get ENTRY_PRICE)"
     echo "working=$(get WORKING) local_id=$(get WORKING_ID) provider_order=$(get PROVIDER_ORDER_ID) provider_working=$(get PROVIDER_WORKING)"
+    echo "entry_fill=$(get ENTRY_FILL_ID) exit_fill=$(get EXIT_FILL_ID) position_order=$(get POSITION_ORDER)"
     echo "stop_id=$(get STOP_ID) stop_price=$(get STOP_PRICE) provider_flat=$(get PROVIDER_FLAT)"
     echo "day_pnl=$(get DAY_PNL) daily_limit=-$DAILY_LOSS_LIMIT intratrade_limit=$INTRATRADE_DRAWDOWN peak=$(get PEAK_PRICE)"
     echo "bridge=quantower host=${MFF_BRIDGE_HOST:-127.0.0.1} port=${MFF_BRIDGE_PORT:-47721} events=$(get EVENTS_AUTH) operational=no"

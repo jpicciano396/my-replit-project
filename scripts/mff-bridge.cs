@@ -467,6 +467,10 @@ namespace MffBridge
             this.exitFillId = null;
             this.CancelStopWindowLocked();
 
+            // GroupOrderType and the examples' LinkOCORequestParameters can group
+            // orders so that one fill cancels the other. That would cancel this
+            // stop when the entry fills, so the protective order stays the single
+            // attached stop. Nothing here certifies that stop.
             TradingOperationResult result = Core.Instance.PlaceOrder(new PlaceOrderRequestParameters
             {
                 Account = this.CurrentAccount,
@@ -726,6 +730,7 @@ namespace MffBridge
                     this.exitFillId = tradeId;
                     this.entryFillHeld = false;
                     this.CancelStopWindowLocked();
+                    this.EnqueueExitFillLocked(trade, tradeId);
                 }
             });
         }
@@ -844,6 +849,23 @@ namespace MffBridge
                 { "stop_price", Num(price) },
                 { "verified", "1" }
             });
+        }
+
+        void EnqueueExitFillLocked(Trade trade, string tradeId)
+        {
+            if (trade == null || string.IsNullOrEmpty(this.pendingLocalId) || string.IsNullOrEmpty(tradeId))
+                return;
+            var exit = new Dictionary<string, string>
+            {
+                { "op", "exit" },
+                { "local_id", this.pendingLocalId },
+                { "fill_id", Token(tradeId) },
+                { "price", Num(trade.Price) },
+                { "qty", Num(trade.Quantity) }
+            };
+            if (!string.IsNullOrEmpty(trade.OrderId))
+                exit["order_id"] = Token(trade.OrderId);
+            this.outbound.Enqueue(exit);
         }
 
         void EnqueueEntryFillLocked(Order stop)
@@ -1093,6 +1115,8 @@ namespace MffBridge
                 { "confirmed", "1" },
                 { "pnl_reported", "0" }
             };
+            if (!string.IsNullOrEmpty(this.pendingLocalId))
+                flat["local_id"] = this.pendingLocalId;
             if (!string.IsNullOrEmpty(this.exitFillId))
                 flat["exit_fill_id"] = Token(this.exitFillId);
             if (this.closedPnlKnown)
