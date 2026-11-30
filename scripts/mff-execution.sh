@@ -3,14 +3,16 @@
 # Records provider-reported events. Does not invent fills or cancel a live order locally.
 #
 #   mff-execution.sh commence|pause|resume|stop|status|exit
-#   mff-execution.sh signal <strategy> <buy|sell> <price> <signal_id> <projected_risk>
-#   mff-execution.sh ack <local_id> <provider_order_id>
-#   mff-execution.sh stop-verify <local_id> <provider_stop_id> <stop_price>
-#   mff-execution.sh fill --order <local_id> --price <px> --qty <n> --fill-id <id> [--stop-id <id>]
-#   mff-execution.sh fill-event <file|->
-#   mff-execution.sh flatten <provider_confirms_flat 0|1> <exit_fill_id> <exit_price> <pnl>
-#   mff-execution.sh recover <snapshot_file>
-#   mff-execution.sh quote <price> <epoch_seconds>
+#   mff-execution.sh signal <strategy> <buy|sell> <price> <signal_id> <projected_risk> <stop_price>
+#   mff-execution.sh ack
+#   mff-execution.sh stop-verify
+#   mff-execution.sh fill|fill-event
+#   mff-execution.sh flatten|recover|quote|bridge-sync
+#
+# Provider ack, stop, fill, flatten, and snapshot lines come only from the
+# Quantower bridge (scripts/mff-bridge.cs) after HMAC-SHA256 verification.
+# Secret file: ${MFF_BRIDGE_SECRET_FILE:-$STATE_DIR/bridge.secret}
+# The secret is never passed on argv. Host ${MFF_BRIDGE_HOST:-127.0.0.1} port ${MFF_BRIDGE_PORT:-47721}.
 #
 # snapshot_file and fill-event lines are key=value, restricted to [A-Za-z0-9_.=+-].
 # Strategies: adaptive-momentum-20 adaptive-time-20 corestrike-v51 vwap-strong-10
@@ -157,6 +159,290 @@ known_strategy() {
 seen_signal() { grep -qx "$1" "$SIGNALS" 2>/dev/null; }
 seen_order() { awk -F'\t' -v id="$1" '$1==id{found=1} END{exit !found}' "$ORDERS"; }
 
+bridge_secret_file() {
+  if [[ -n "${MFF_BRIDGE_SECRET_FILE:-}" ]]; then
+    printf '%s' "$MFF_BRIDGE_SECRET_FILE"
+  else
+    printf '%s' "$STATE_DIR/bridge.secret"
+  fi
+}
+
+token_ok() { [[ "$1" =~ ^[A-Za-z0-9_.=+-]*$ ]]; }
+
+# Sends one signed request and prints each signature-checked reply field list.
+# The secret is read inside python from the secret file. It is not an argument value.
+bridge_exchange() {
+  local secret_file payload
+  secret_file="$(bridge_secret_file)"
+  [[ -f "$secret_file" && -r "$secret_file" ]] || {
+    echo "bridge secret file is missing" >&2
+    return 2
+  }
+  payload="$*"
+  python3 - "$secret_file" "${MFF_BRIDGE_HOST:-127.0.0.1}" "${MFF_BRIDGE_PORT:-47721}" "$STATE_DIR/bridge-nonces" "$payload" << 'PY'
+import hmac, hashlib, os, socket, sys, time
+secret_path, host, port, nonce_path, payload = sys.argv[1:6]
+key = open(secret_path, "rb").read().strip()
+if not key:
+    sys.stderr.write("bridge secret file is empty\n")
+    sys.exit(2)
+
+def sign(fields):
+    canon = "\n".join("%s=%s" % (k, fields[k]) for k in sorted(fields)).encode()
+    return hmac.new(key, canon, hashlib.sha256).hexdigest()
+
+def parse(line):
+    fields = {}
+    for part in line.strip().split(" "):
+        if not part:
+            continue
+        if "=" not in part:
+            return None
+        k, v = part.split("=", 1)
+        if not k or any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_" for c in k):
+            return None
+        if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.=+-" for c in v):
+            return None
+        fields[k] = v
+    return fields
+
+def seen(nonce):
+    try:
+        with open(nonce_path, "r", encoding="utf-8") as handle:
+            return nonce in {ln.strip() for ln in handle if ln.strip()}
+    except FileNotFoundError:
+        return False
+
+def remember(nonce):
+    with open(nonce_path, "a", encoding="utf-8") as handle:
+        handle.write(nonce + "\n")
+
+def verify(line):
+    fields = parse(line)
+    if not fields or "sig" not in fields or "ts" not in fields or "nonce" not in fields:
+        return None
+    sig = fields.pop("sig")
+    if not hmac.compare_digest(sign(fields), sig):
+        return None
+    try:
+        ts = int(fields["ts"])
+    except ValueError:
+        return None
+    if abs(int(time.time()) - ts) > 30:
+        return None
+    if seen(fields["nonce"]):
+        return None
+    remember(fields["nonce"])
+    return fields
+
+fields = {"ts": str(int(time.time())), "nonce": os.urandom(16).hex()}
+for part in payload.split(" "):
+    if not part:
+        continue
+    k, v = part.split("=", 1)
+    fields[k] = v
+unsigned = dict(fields)
+fields["sig"] = sign(unsigned)
+line = " ".join("%s=%s" % (k, fields[k]) for k in sorted(fields))
+sock = socket.create_connection((host, int(port)), 5)
+sock.settimeout(5)
+sock.sendall(line.encode() + b"\n")
+buf = b""
+checked_lines = []
+while True:
+    chunk = sock.recv(4096)
+    if not chunk:
+        break
+    buf += chunk
+    while b"\n" in buf:
+        raw, buf = buf.split(b"\n", 1)
+        text = raw.decode().strip()
+        if not text:
+            continue
+        checked = verify(text)
+        if checked is None:
+            sys.stderr.write("rejected unsigned, stale, or replayed bridge line\n")
+            sys.exit(3)
+        if checked.get("op") == "end":
+            sock.close()
+            for item in checked_lines:
+                sys.stdout.write(" ".join("%s=%s" % (k, item[k]) for k in sorted(item)) + "\n")
+            sys.exit(0)
+        checked_lines.append(checked)
+sys.stderr.write("bridge closed without an end line\n")
+sys.exit(2)
+PY
+}
+
+LAST_BRIDGE_OPS=""
+QUOTE_ONLY=0
+apply_bridge_line() {
+  local line="$1" part k v
+  declare -A F=()
+  for part in $line; do
+    [[ "$part" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.=+-]*$ ]] || return 3
+    k="${part%%=*}"
+    v="${part#*=}"
+    F["$k"]="$v"
+  done
+  setv EVENTS_AUTH mff
+  case "${F[op]}" in
+    armed|disarmed|accepted|cancel_sent|flatten_sent|error)
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} ${F[op]}"
+      log "bridge ${F[op]} ${F[reason]:-} ${F[local_id]:-}"
+      ;;
+    rejected)
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} rejected"
+      log "bridge rejected ${F[reason]:-} ${F[local_id]:-}"
+      ;;
+    ack)
+      [[ -n "${F[local_id]}" && -n "${F[provider_order_id]}" ]] || return 3
+      [[ "$(get WORKING_ID)" == "${F[local_id]}" ]] || return 3
+      if awk -F'\t' -v id="${F[provider_order_id]}" '$5==id{found=1} END{exit !found}' "$ORDERS"; then
+        echo "rejected: provider order ${F[provider_order_id]} already tracked" >&2
+        return 3
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "${F[local_id]}" "-" "-" "-" "${F[provider_order_id]}" >>"$ORDERS"
+      setv PROVIDER_ORDER_ID "${F[provider_order_id]}"
+      setv PROVIDER_WORKING "${F[working]:-1}"
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} ack"
+      log "ack ${F[local_id]} ${F[provider_order_id]}"
+      ;;
+    stop)
+      [[ "${F[verified]}" == "1" && -n "${F[stop_id]}" && -n "${F[stop_price]}" ]] || return 3
+      [[ "$(get WORKING_ID)" == "${F[local_id]}" || "$(get POSITION_ORDER)" == "${F[local_id]}" ]] || return 3
+      setv STOP_ID "${F[stop_id]}"
+      setv STOP_PRICE "${F[stop_price]}"
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} stop"
+      log "stop ${F[local_id]} ${F[stop_id]} @${F[stop_price]}"
+      ;;
+    fill)
+      [[ -n "${F[local_id]}" && -n "${F[price]}" && -n "${F[qty]}" && -n "${F[fill_id]}" ]] || return 3
+      [[ "${F[local_id]}" == "$(get WORKING_ID)" ]] || return 3
+      [[ "${F[qty]}" == "$MAX_QTY" || "${F[qty]}" == "1" || "${F[qty]}" == "1.0" ]] || return 3
+      seen_order "${F[fill_id]}" && { echo "duplicate fill ${F[fill_id]}" >&2; return 3; }
+      if [[ -z "${F[stop_id]}" || -z "$(get STOP_ID)" || "${F[stop_id]}" != "$(get STOP_ID)" ]]; then
+        setv PROVIDER_FLAT 0
+        setv MODE paused
+        LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} fill"
+        log "fill_rejected ${F[fill_id]} no verified stop; exposure still live; flatten required"
+        echo "rejected: native stop not verified. Exposure is still live." >&2
+        save_state
+        return 3
+      fi
+      printf '%s\tfill\t%s\n' "${F[fill_id]}" "${F[local_id]}" >>"$ORDERS"
+      setv POSITIONS 1
+      setv POSITION_SIDE "$(get WORKING_SIDE)"
+      setv POSITION_QTY 1
+      setv ENTRY_PRICE "${F[price]}"
+      setv PEAK_PRICE "${F[price]}"
+      setv POSITION_ORDER "${F[local_id]}"
+      setv WORKING 0
+      setv PROVIDER_WORKING 0
+      setv PROVIDER_FLAT 0
+      if [[ -n "${F[price]}" ]]; then setv LAST_PRICE "${F[price]}"; fi
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} fill"
+      log "fill ${F[fill_id]} ${F[local_id]} $(get POSITION_SIDE) 1 @${F[price]} stop=$(get STOP_ID)"
+      ;;
+    unprotected)
+      setv PROVIDER_FLAT 0
+      setv MODE paused
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} unprotected"
+      log "unprotected ${F[fill_id]:-} flatten required"
+      ;;
+    flat)
+      [[ "${F[confirmed]}" == "1" ]] || return 3
+      if [[ -n "${F[exit_fill_id]}" ]]; then
+        seen_order "${F[exit_fill_id]}" && { echo "duplicate exit ${F[exit_fill_id]}" >&2; return 3; }
+        printf '%s\texit\t%s\n' "${F[exit_fill_id]}" "$(get POSITION_ORDER)" >>"$ORDERS"
+      fi
+      if [[ "${F[pnl_reported]}" == "1" && -n "${F[pnl]}" ]]; then
+        setv DAY_PNL "$(awk -v a="$(get DAY_PNL 0)" -v b="${F[pnl]}" 'BEGIN{printf "%.2f", a+b}')"
+      fi
+      setv POSITIONS 0
+      setv POSITION_SIDE ""
+      setv POSITION_QTY 0
+      setv ENTRY_PRICE 0
+      setv PEAK_PRICE 0
+      setv WORKING 0
+      setv WORKING_ID ""
+      setv PROVIDER_ORDER_ID ""
+      setv PROVIDER_WORKING 0
+      setv STOP_ID ""
+      setv STOP_PRICE ""
+      setv PROVIDER_FLAT 1
+      setv POSITION_ORDER ""
+      LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} flat"
+      log "flatten ${F[exit_fill_id]:-} pnl_reported=${F[pnl_reported]:-0} day=$(get DAY_PNL)"
+      ;;
+    snapshot)
+      for k in positions working pnl connected quote_epoch provider_flat provider_order_id stop_id pnl_reported; do
+        [[ -n "${F[$k]+x}" ]] || { echo "snapshot missing $k" >&2; return 2; }
+      done
+      if [[ "${F[pnl_reported]}" == "1" ]]; then
+        setv DAY_PNL "${F[pnl]}"
+      fi
+      setv CONNECTED "${F[connected]}"
+      setv QUOTE_EPOCH "${F[quote_epoch]}"
+      setv PROVIDER_FLAT "${F[provider_flat]}"
+      setv STOP_ID "${F[stop_id]}"
+      if [[ -n "${F[last_price]:-}" ]]; then setv LAST_PRICE "${F[last_price]}"; fi
+      if [[ "$(get POSITIONS 0)" != "${F[positions]}" || "$(get WORKING 0)" != "${F[working]}" || "$(get PROVIDER_ORDER_ID)" != "${F[provider_order_id]}" ]]; then
+        setv RECONCILED 0
+        setv SNAPSHOT_OK 1
+        setv MODE paused
+        setv POSITIONS "${F[positions]}"
+        setv WORKING "${F[working]}"
+        setv PROVIDER_ORDER_ID "${F[provider_order_id]}"
+        setv PROVIDER_WORKING "${F[working]}"
+        [[ "${F[working]}" == "0" ]] && setv WORKING_ID ""
+        [[ "${F[positions]}" == "0" ]] && { setv POSITION_SIDE ""; setv POSITION_QTY 0; }
+        [[ "${F[positions]}" == "1" && -n "${F[position_side]:-}" ]] && setv POSITION_SIDE "${F[position_side]}"
+        LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} snapshot snapshot_mismatch"
+        log "recover mismatch adopted provider snapshot"
+      else
+        setv RECONCILED 1
+        setv SNAPSHOT_OK 1
+        if [[ "$QUOTE_ONLY" != "1" ]]; then
+          setv MODE paused
+        fi
+        LAST_BRIDGE_OPS="${LAST_BRIDGE_OPS} snapshot"
+        log "recover matched"
+      fi
+      ;;
+    *)
+      echo "unknown bridge op ${F[op]}" >&2
+      return 3
+      ;;
+  esac
+  save_state
+}
+
+pull_bridge() {
+  local want="$1" out rc line found=0
+  shift
+  out="$(mktemp)"
+  set +e
+  bridge_exchange "$@" >"$out"
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    cat "$out" >&2 || true
+    rm -f "$out"
+    return "$rc"
+  fi
+  LAST_BRIDGE_OPS=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    apply_bridge_line "$line" || { rm -f "$out"; return $?; }
+    case " $LAST_BRIDGE_OPS " in
+      *" $want "*) found=1 ;;
+    esac
+  done <"$out"
+  rm -f "$out"
+  [[ "$found" == "1" ]]
+}
+
 block_reason() {
   local age risk="$1"
   roll_session
@@ -183,12 +469,14 @@ roll_session
 
 case "$cmd" in
   commence)
+    pull_bridge armed op=arm || exit $?
     setv MODE running
     save_state
     log "control commence"
     echo "commenced"
     ;;
   pause)
+    pull_bridge disarmed op=disarm || exit $?
     setv MODE paused
     save_state
     log "control pause"
@@ -199,13 +487,15 @@ case "$cmd" in
       echo "refusing resume: run recover with an authoritative snapshot first" >&2
       exit 2
     }
+    pull_bridge armed op=arm || exit $?
     setv MODE running
     save_state
     log "control resume"
     echo "resumed"
     ;;
   stop)
-    # Does not drop a working order unless the provider already confirmed it is gone.
+    # Disarm the bridge. Do not drop a working order unless the provider already confirmed it is gone.
+    pull_bridge disarmed op=disarm || exit $?
     if [[ "$(get WORKING 0)" == "1" && "$(get PROVIDER_WORKING 0)" == "1" ]]; then
       setv MODE stopped
       save_state
@@ -219,8 +509,10 @@ case "$cmd" in
     echo "stopped"
     ;;
   quote)
-    setv LAST_PRICE "${1:?price}"
-    setv QUOTE_EPOCH "${2:?epoch}"
+    [[ $# -eq 0 ]] || { echo "quote time comes from the Quantower bridge" >&2; exit 2; }
+    QUOTE_ONLY=1
+    pull_bridge snapshot op=snapshot || exit $?
+    QUOTE_ONLY=0
     update_peak
     save_state
     echo "quote $(get LAST_PRICE) age $(data_age)s"
@@ -244,136 +536,66 @@ case "$cmd" in
       echo "rejected: $reason" >&2
       exit 3
     fi
+    token_ok "$signal_id" || { echo "signal id has characters the bridge cannot sign" >&2; exit 2; }
+    token_ok "$price" || { echo "price has characters the bridge cannot sign" >&2; exit 2; }
     local_id="ord-$(date +%s)-$RANDOM"
+    # The protective stop is required. A local id is allocated here and is not a provider id.
+    stop_price="${6:?stop_price}"
+    token_ok "$stop_price" || { echo "stop price has characters the bridge cannot sign" >&2; exit 2; }
+    prev_provider="$(get PROVIDER_ORDER_ID)"
+    prev_stop="$(get STOP_ID)"
+    rc=0
+    pull_bridge accepted op=entry "side=$side" qty=1 "stop=$stop_price" "local_id=$local_id" "signal_id=$signal_id" || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      case " $LAST_BRIDGE_OPS " in
+        *rejected*) echo "bridge rejected the entry" >&2; exit 3 ;;
+      esac
+      exit "$rc"
+    fi
     printf '%s\n' "$signal_id" >>"$SIGNALS"
     printf '%s\t%s\t%s\t%s\tlocal\n' "$local_id" "$signal_id" "$strategy" "$side" >>"$ORDERS"
     setv WORKING 1
     setv WORKING_ID "$local_id"
     setv WORKING_STRATEGY "$strategy"
     setv WORKING_SIDE "$side"
-    setv PROVIDER_ORDER_ID ""
-    setv PROVIDER_WORKING 0
-    setv STOP_ID ""
-    setv STOP_PRICE ""
+    if [[ "$(get PROVIDER_ORDER_ID)" == "$prev_provider" ]]; then
+      setv PROVIDER_ORDER_ID ""
+      setv PROVIDER_WORKING 0
+    fi
+    if [[ "$(get STOP_ID)" == "$prev_stop" ]]; then
+      setv STOP_ID ""
+      setv STOP_PRICE ""
+    fi
     setv PROVIDER_FLAT 0
-    setv EVENTS_AUTH unauthenticated
     setv PEAK_PRICE 0
     save_state
-    log "submit_local $local_id signal=$signal_id $strategy $side qty=$MAX_QTY @$price risk=$risk quantower=missing"
-    echo "$local_id local id only. Quantower/MFF interface is missing, so this is not a provider order."
+    log "submit_local $local_id signal=$signal_id $strategy $side qty=$MAX_QTY @$price stop=$stop_price risk=$risk bridge=quantower"
+    echo "$local_id sent to the Quantower bridge. A local id is not a provider acknowledgement."
     ;;
   ack)
-    local_id="${1:?local_id}"
-    provider_id="${2:?provider_order_id}"
-    [[ "$(get WORKING_ID)" == "$local_id" ]] || { echo "unknown local order $local_id" >&2; exit 2; }
-    if awk -F'\t' -v id="$provider_id" '$5==id{found=1} END{exit !found}' "$ORDERS"; then
-      echo "rejected: provider order $provider_id already tracked" >&2
-      exit 3
+    rc=0
+    pull_bridge ack op=poll || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      echo "no signature-verified provider acknowledgement" >&2
+      exit "$rc"
     fi
-    printf '%s\t%s\t%s\t%s\t%s\n' "$local_id" "-" "-" "-" "$provider_id" >>"$ORDERS"
-    setv PROVIDER_ORDER_ID "$provider_id"
-    setv PROVIDER_WORKING 0
-    setv EVENTS_AUTH unauthenticated
-    save_state
-    log "ack_unauthenticated $local_id $provider_id"
-    echo "recorded $provider_id as an unauthenticated id. It is not an MFF acknowledgement." >&2
-    exit 4
+    echo "provider order $(get PROVIDER_ORDER_ID)"
     ;;
   stop-verify)
-    local_id="${1:?local_id}"
-    stop_id="${2:?provider_stop_id}"
-    stop_price="${3:?stop_price}"
-    [[ "$(get WORKING_ID)" == "$local_id" || "$(get POSITION_ORDER)" == "$local_id" ]] || {
-      echo "stop does not match the live order" >&2
-      exit 2
-    }
-    setv EVENTS_AUTH unauthenticated
-    save_state
-    log "stop_unauthenticated $local_id $stop_id @$stop_price"
-    echo "recorded $stop_id as unauthenticated. It is not native MFF stop verification." >&2
-    exit 4
+    rc=0
+    pull_bridge stop op=poll || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      echo "no signature-verified native stop" >&2
+      exit "$rc"
+    fi
+    echo "stop $(get STOP_ID) @$(get STOP_PRICE)"
     ;;
   fill|fill-event)
-    order="" price="" qty="" fill_id="" stop_id=""
-    if [[ "$cmd" == "fill-event" ]]; then
-      src="${1:?file or -}"
-      [[ "$src" == "-" ]] && src="/dev/stdin"
-      while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.=+-]*$ ]] || continue
-        k="${line%%=*}"; v="${line#*=}"
-        case "$k" in
-          order) order="$v" ;; price) price="$v" ;; qty) qty="$v" ;;
-          fill_id) fill_id="$v" ;; stop_id) stop_id="$v" ;;
-        esac
-      done <"$src"
-    else
-      while [[ $# -gt 0 ]]; do
-        case "$1" in
-          --order) order="$2"; shift 2 ;;
-          --price) price="$2"; shift 2 ;;
-          --qty) qty="$2"; shift 2 ;;
-          --fill-id) fill_id="$2"; shift 2 ;;
-          --stop-id) stop_id="$2"; shift 2 ;;
-          *) echo "unknown fill arg $1" >&2; exit 2 ;;
-        esac
-      done
-    fi
-    [[ -n "$order" && -n "$price" && -n "$qty" && -n "$fill_id" ]] || {
-      echo "fill requires order, price, qty, fill-id" >&2
-      exit 2
-    }
-    [[ "$order" == "$(get WORKING_ID)" ]] || { echo "unknown working order $order" >&2; exit 2; }
-    [[ "$qty" == "$MAX_QTY" ]] || { echo "qty must be $MAX_QTY" >&2; exit 2; }
-    seen_order "$fill_id" && { echo "duplicate fill $fill_id" >&2; exit 3; }
-    if [[ "$(get EVENTS_AUTH)" != "mff" || -z "$stop_id" || -z "$(get STOP_ID)" || "$stop_id" != "$(get STOP_ID)" ]]; then
-      setv PROVIDER_FLAT 0
-      setv MODE paused
-      save_state
-      log "fill_rejected $fill_id no verified stop; exposure still live; flatten required"
-      echo "rejected: native stop not verified. Exposure is still live. Run flatten with a provider-confirmed exit." >&2
-      exit 3
-    fi
-    printf '%s\tfill\t%s\n' "$fill_id" "$order" >>"$ORDERS"
-    setv POSITIONS 1
-    setv POSITION_SIDE "$(get WORKING_SIDE)"
-    setv POSITION_QTY "$qty"
-    setv ENTRY_PRICE "$price"
-    setv PEAK_PRICE "$price"
-    setv POSITION_ORDER "$order"
-    setv WORKING 0
-    setv PROVIDER_WORKING 0
-    setv PROVIDER_FLAT 0
-    save_state
-    log "fill $fill_id $order $(get POSITION_SIDE) $qty @$price stop=$(get STOP_ID)"
-    echo "filled $fill_id $(get POSITION_SIDE) $qty @$price"
+    pull_bridge fill op=poll || exit $?
+    echo "filled $(get POSITION_ORDER) $(get POSITION_SIDE) $(get POSITION_QTY) @$(get ENTRY_PRICE)"
     ;;
   flatten)
-    confirmed="${1:?provider_confirms_flat 0|1}"
-    exit_id="${2:?exit_fill_id}"
-    exit_px="${3:?exit_price}"
-    pnl="${4:?pnl}"
-    [[ "$confirmed" == "1" ]] || {
-      echo "provider has not confirmed the position is flat" >&2
-      exit 3
-    }
-    seen_order "$exit_id" && { echo "duplicate exit $exit_id" >&2; exit 3; }
-    printf '%s\texit\t%s\n' "$exit_id" "$(get POSITION_ORDER)" >>"$ORDERS"
-    setv DAY_PNL "$(awk -v a="$(get DAY_PNL 0)" -v b="$pnl" 'BEGIN{printf "%.2f", a+b}')"
-    setv POSITIONS 0
-    setv POSITION_SIDE ""
-    setv POSITION_QTY 0
-    setv ENTRY_PRICE 0
-    setv PEAK_PRICE 0
-    setv WORKING 0
-    setv WORKING_ID ""
-    setv PROVIDER_ORDER_ID ""
-    setv PROVIDER_WORKING 0
-    setv STOP_ID ""
-    setv STOP_PRICE ""
-    setv PROVIDER_FLAT 1
-    setv POSITION_ORDER ""
-    save_state
-    log "flatten $exit_id @$exit_px pnl=$pnl day=$(get DAY_PNL)"
+    pull_bridge flat op=flatten || exit $?
     echo "flat. day pnl $(get DAY_PNL)"
     ;;
   exit)
@@ -381,52 +603,29 @@ case "$cmd" in
       echo "nothing open"
       exit 0
     }
-    echo "exit requested. Waiting for provider flatten confirmation. Do not clear the position locally." >&2
     log "exit_requested position=$(get POSITIONS) working=$(get WORKING_ID) provider_order=$(get PROVIDER_ORDER_ID)"
+    if pull_bridge flat op=flatten; then
+      echo "flat. day pnl $(get DAY_PNL)"
+      exit 0
+    fi
+    echo "exit requested. Provider has not confirmed the account is flat." >&2
     exit 4
     ;;
   recover)
-    snap="${1:?snapshot_file}"
-    [[ -f "$snap" ]] || { echo "snapshot not found" >&2; exit 2; }
-    declare -A S=()
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.=+-]*$ ]] || continue
-      S["${line%%=*}"]="${line#*=}"
-    done <"$snap"
-    for k in positions working pnl connected quote_epoch provider_flat provider_order_id stop_id; do
-      [[ -n "${S[$k]+x}" ]] || { echo "snapshot missing $k" >&2; exit 2; }
-    done
-    if [[ "$(get POSITIONS 0)" != "${S[positions]}" || "$(get WORKING 0)" != "${S[working]}" || "$(get PROVIDER_ORDER_ID)" != "${S[provider_order_id]}" ]]; then
-      setv RECONCILED 0
-      setv SNAPSHOT_OK 1
-      setv MODE paused
-      setv POSITIONS "${S[positions]}"
-      setv WORKING "${S[working]}"
-      setv PROVIDER_ORDER_ID "${S[provider_order_id]}"
-      setv PROVIDER_WORKING "${S[working]}"
-      setv DAY_PNL "${S[pnl]}"
-      setv CONNECTED "${S[connected]}"
-      setv QUOTE_EPOCH "${S[quote_epoch]}"
-      setv PROVIDER_FLAT "${S[provider_flat]}"
-      setv STOP_ID "${S[stop_id]}"
-      [[ "${S[working]}" == "0" ]] && setv WORKING_ID ""
-      [[ "${S[positions]}" == "0" ]] && { setv POSITION_SIDE ""; setv POSITION_QTY 0; }
-      save_state
-      log "recover mismatch adopted provider snapshot"
+    rc=0
+    pull_bridge snapshot op=snapshot || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      exit "$rc"
+    fi
+    if [[ " $LAST_BRIDGE_OPS " == *snapshot_mismatch* ]]; then
       echo "mismatch. Adopted the provider snapshot and paused. Resume only after you accept this state with recover-accept." >&2
       exit 4
     fi
-    setv DAY_PNL "${S[pnl]}"
-    setv CONNECTED "${S[connected]}"
-    setv QUOTE_EPOCH "${S[quote_epoch]}"
-    setv PROVIDER_FLAT "${S[provider_flat]}"
-    setv STOP_ID "${S[stop_id]}"
-    setv RECONCILED 1
-    setv SNAPSHOT_OK 1
-    setv MODE paused
-    save_state
-    log "recover matched"
     echo "reconciled; mode=paused"
+    ;;
+  bridge-sync)
+    pull_bridge poll op=poll || true
+    echo "bridge events=$(get EVENTS_AUTH)"
     ;;
   recover-accept)
     [[ "$(get SNAPSHOT_OK)" == "1" ]] || {
@@ -448,10 +647,10 @@ case "$cmd" in
     echo "working=$(get WORKING) local_id=$(get WORKING_ID) provider_order=$(get PROVIDER_ORDER_ID) provider_working=$(get PROVIDER_WORKING)"
     echo "stop_id=$(get STOP_ID) stop_price=$(get STOP_PRICE) provider_flat=$(get PROVIDER_FLAT)"
     echo "day_pnl=$(get DAY_PNL) daily_limit=-$DAILY_LOSS_LIMIT intratrade_limit=$INTRATRADE_DRAWDOWN peak=$(get PEAK_PRICE)"
-    echo "quantower=missing events=$(get EVENTS_AUTH) operational=no"
+    echo "bridge=quantower host=${MFF_BRIDGE_HOST:-127.0.0.1} port=${MFF_BRIDGE_PORT:-47721} events=$(get EVENTS_AUTH) operational=no"
     ;;
   *)
-    echo "usage: $0 commence|pause|resume|stop|status|quote|signal|ack|stop-verify|fill|fill-event|flatten|exit|recover|recover-accept" >&2
+    echo "usage: $0 commence|pause|resume|stop|status|quote|signal|ack|stop-verify|fill|fill-event|flatten|exit|recover|recover-accept|bridge-sync" >&2
     exit 1
     ;;
 esac
