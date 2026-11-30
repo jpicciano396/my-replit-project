@@ -149,7 +149,7 @@ ssh_opts=(
 timeout 150 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
     powershell -NoProfile -NonInteractive -Command - < "$PS1" | tee "$RECEIPT" || true
 timeout 30 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
-    cmd /c type C:\ProgramData\TxSniper\adaptive20-check.txt | tee -a "$RECEIPT" || true
+    'cmd /c type C:\ProgramData\TxSniper\adaptive20-check.txt' | tee -a "$RECEIPT" || true
 echo "receipt: $RECEIPT"
 if grep -q '^VERDICT platform_off_no_newer_dll$' "$RECEIPT"; then
     echo "result: Quantower is off. No newer Adaptive 20 DLL was found. No order was sent."
