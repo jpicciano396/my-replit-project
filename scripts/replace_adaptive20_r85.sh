@@ -1,13 +1,15 @@
 #!/bin/bash
-# Force-close Quantower, then replace the installed Adaptive 20 R85 DLL with the
-# corrected numeric-guard build. A normal close is refused for this Starter.exe.
-# Does not start Quantower and does not send an order.
+# Wait until Windows SSH answers, then copy the corrected Adaptive 20 R85 DLL
+# from a scheduled task. The task closes Starter.exe only when it is running.
+# The copy continues if this SSH connection drops. Does not start Quantower
+# and does not send an order.
 set -u
 PASSFILE=/root/.win_admin_password
 WIN_HOST="${WIN_HOST:-Administrator@192.168.122.56}"
 RECEIPT_DIR=/var/log/txsniper
 mkdir -p "$RECEIPT_DIR"
 RECEIPT="$RECEIPT_DIR/adaptive20-replace-$(date -u +%Y%m%dT%H%M%SZ).txt"
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)"
 
 if [[ ! -f "$PASSFILE" ]]; then
     echo "Password file $PASSFILE is missing. The Windows SSH login is not finished on this machine."
@@ -21,36 +23,32 @@ PS1="$(mktemp /tmp/txsniper-adaptive-replace.XXXXXX.ps1)"
 trap 'rm -f "$PS1"' EXIT
 cat > "$PS1" << 'PS'
 $ErrorActionPreference = 'Continue'
-$report = New-Object System.Collections.Generic.List[string]
-function Say([string]$Name, [string]$Value) {
-    $line = $Name + ' ' + $Value
-    $script:report.Add($line)
-    Write-Output $line
-    [Console]::Out.Flush()
-}
-function Save-Report([string]$Verdict) {
+$runId = $env:TXRUN
+if ([string]::IsNullOrWhiteSpace($runId)) { $runId = 'manual' }
+$dir = 'C:\ProgramData\TxSniper'
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+Set-Content -LiteralPath (Join-Path $dir 'replace-r85-run.txt') -Value $runId -Encoding ASCII
+$worker = @'
+$ErrorActionPreference = 'Continue'
+$dir = 'C:\ProgramData\TxSniper'
+$runId = (Get-Content -LiteralPath (Join-Path $dir 'replace-r85-run.txt') -ErrorAction SilentlyContinue | Select-Object -First 1)
+if ([string]::IsNullOrWhiteSpace($runId)) { $runId = 'manual' }
+$outFile = Join-Path $dir 'adaptive20-replace.txt'
+$lines = New-Object System.Collections.Generic.List[string]
+function Say([string]$Name, [string]$Value) { $script:lines.Add($Name + ' ' + $Value) }
+function Save([string]$Verdict) {
     Say 'VERDICT' $Verdict
-    $outFile = 'C:\ProgramData\TxSniper\adaptive20-replace.txt'
-    $dir = Split-Path -Parent $outFile
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add('VERDICT ' + $Verdict)
-    foreach ($line in $script:report) { $lines.Add($line) }
-    $lines.Add('VERDICT ' + $Verdict)
-    foreach ($n in 1..12) { $lines.Add('PAD ' + $n) }
-    Set-Content -LiteralPath $outFile -Value $lines -Encoding ASCII
-    Get-Content -LiteralPath $outFile
-    [Console]::Out.Flush()
+    $all = New-Object System.Collections.Generic.List[string]
+    $all.Add('RUN ' + $runId)
+    foreach ($line in $script:lines) { $all.Add($line) }
+    $all.Add('VERDICT ' + $Verdict)
+    Set-Content -LiteralPath $outFile -Value $all -Encoding ASCII
 }
-function Get-QuantowerRows {
-    $found = @()
+function Rows {
     foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) {
-        $rows = @(& tasklist.exe /FI ('IMAGENAME eq ' + $image) /FO CSV /NH)
-        foreach ($row in $rows) {
-            if ($row -match [regex]::Escape($image)) { $found += $row.Trim() }
-        }
+        $raw = @(& tasklist.exe /FI ('IMAGENAME eq ' + $image) /FO CSV /NH)
+        foreach ($row in $raw) { if ($row -match [regex]::Escape($image)) { Write-Output ($row.Trim()) } }
     }
-    return @($found)
 }
 function Stop-Image([string]$Image) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -65,13 +63,14 @@ function Stop-Image([string]$Image) {
     $proc.WaitForExit()
     if ($text.Length -gt 0) { Say 'TASKKILL' ($Image + ' ' + $text) }
 }
-
+Start-Sleep -Seconds 2
+& schtasks.exe /Delete /TN TxSniperReplaceR85 /F | Out-Null
+Say 'RUN' $runId
 $candidate = 'C:\TxSniperResearch\MES21U_VALIDATION_20261129\Adaptive20NumericGuard\bin\Release\net10.0-windows\TxSniperAdaptive20R85ManualAlerts.dll'
 $production = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10\bin\Scripts\Strategies\TxSniperAdaptive20R85ManualAlerts.dll'
 $accountReceipt = 'C:\TxSniperResearch\MES24_RUNTIME_ACCEPTANCE_R6_20261129\account-binding-receipt.json'
 $expectedCandidate = 'cb842ce8b2ec1f445a16b449ac6f197d860782f1dfc4ddf3220b45b4bfd56883'
 $expectedProduction = 'ef749bf3b03b7e39bba84fcbdc9a53c8e703f32ff025036a2a710dcfc0dd5ac0'
-
 $dispatch = 'unknown'
 if (Test-Path -LiteralPath $accountReceipt) {
     try {
@@ -82,33 +81,32 @@ if (Test-Path -LiteralPath $accountReceipt) {
         Say 'ORDERS' ([string]$account.ordersSubmitted)
     } catch { Say 'DISPATCH' 'unreadable' }
 } else { Say 'DISPATCH' 'receipt_missing' }
-if ($dispatch -ne 'False') { Save-Report 'refused_dispatch_not_off'; exit 0 }
-if (-not (Test-Path -LiteralPath $candidate)) { Save-Report 'candidate_missing'; exit 0 }
-if (-not (Test-Path -LiteralPath $production)) { Save-Report 'production_missing'; exit 0 }
-
+if ($dispatch -ne 'False') { Save 'refused_dispatch_not_off'; exit 0 }
+if (-not (Test-Path -LiteralPath $candidate)) { Save 'candidate_missing'; exit 0 }
+if (-not (Test-Path -LiteralPath $production)) { Save 'production_missing'; exit 0 }
 $candidateHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLower()
 $productionHash = (Get-FileHash -LiteralPath $production -Algorithm SHA256).Hash.ToLower()
 Say 'CANDIDATE_SHA' $candidateHash
 Say 'PRODUCTION_SHA_BEFORE' $productionHash
-if ($candidateHash -ne $expectedCandidate) { Save-Report 'candidate_hash_changed'; exit 0 }
+if ($candidateHash -ne $expectedCandidate) { Save 'candidate_hash_changed'; exit 0 }
 $already = $productionHash -eq $expectedCandidate
-if (-not $already -and $productionHash -ne $expectedProduction) { Save-Report 'production_hash_changed'; exit 0 }
-
-foreach ($row in (Get-QuantowerRows)) { Say 'PROCESS_BEFORE' $row }
-foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) { Stop-Image $image }
-Start-Sleep -Seconds 2
-$still = @(Get-QuantowerRows)
+if (-not $already -and $productionHash -ne $expectedProduction) { Save 'production_hash_changed'; exit 0 }
+foreach ($row in (Rows)) { Say 'PROCESS_BEFORE' $row }
+if (@(Rows).Count -gt 0) {
+    foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) { Stop-Image $image }
+    Start-Sleep -Seconds 2
+}
+$still = @(Rows)
 foreach ($row in $still) { Say 'PROCESS_AFTER' $row }
-if ($still.Count -gt 0) { Save-Report 'quantower_still_running'; exit 0 }
+if ($still.Count -gt 0) { Save 'quantower_still_running'; exit 0 }
 Say 'PROCESS_AFTER' 'none'
 if ($already) {
     Say 'DLL_REPLACED' 'already'
     Say 'QUANTOWER_STARTED' 'no'
     Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
-    Save-Report 'already_replaced'
+    Save 'already_replaced'
     exit 0
 }
-
 $backup = $production + '.bak-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 try {
     Copy-Item -LiteralPath $production -Destination $backup -Force
@@ -119,51 +117,115 @@ try {
     if ($after -ne $expectedCandidate) {
         Copy-Item -LiteralPath $backup -Destination $production -Force
         Say 'RESTORED' $backup
-        Save-Report 'copy_failed_restored'
+        Save 'copy_failed_restored'
         exit 0
     }
 } catch {
     Say 'ERROR' $_.Exception.Message
     if (Test-Path -LiteralPath $backup) { Copy-Item -LiteralPath $backup -Destination $production -Force }
-    Save-Report 'copy_failed_restored'
+    Save 'copy_failed_restored'
     exit 0
 }
 Say 'DLL_REPLACED' 'yes'
 Say 'QUANTOWER_STARTED' 'no'
 Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
-Save-Report 'dll_replaced_dispatch_off'
+Save 'dll_replaced_dispatch_off'
+exit 0
+'@
+Set-Content -LiteralPath (Join-Path $dir 'replace-r85.ps1') -Value $worker -Encoding UTF8
+$tr = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\TxSniper\replace-r85.ps1'
+$create = New-Object System.Diagnostics.ProcessStartInfo
+$create.FileName = 'schtasks.exe'
+$create.Arguments = '/Create /TN TxSniperReplaceR85 /TR "' + $tr + '" /SC ONCE /ST 00:00 /F'
+$create.RedirectStandardOutput = $true
+$create.RedirectStandardError = $true
+$create.UseShellExecute = $false
+$create.CreateNoWindow = $true
+$proc = [System.Diagnostics.Process]::Start($create)
+$createText = (($proc.StandardOutput.ReadToEnd() + ' ' + $proc.StandardError.ReadToEnd()) -replace '\s+', ' ').Trim()
+$proc.WaitForExit()
+Write-Output ('TASK_CREATE ' + $createText)
+$run = New-Object System.Diagnostics.ProcessStartInfo
+$run.FileName = 'schtasks.exe'
+$run.Arguments = '/Run /TN TxSniperReplaceR85'
+$run.RedirectStandardOutput = $true
+$run.RedirectStandardError = $true
+$run.UseShellExecute = $false
+$run.CreateNoWindow = $true
+$proc = [System.Diagnostics.Process]::Start($run)
+$runText = (($proc.StandardOutput.ReadToEnd() + ' ' + $proc.StandardError.ReadToEnd()) -replace '\s+', ' ').Trim()
+$proc.WaitForExit()
+Write-Output ('TASK_RUN ' + $runText)
+Write-Output ('RUN ' + $runId)
+Write-Output 'VERDICT task_started'
+[Console]::Out.Flush()
 exit 0
 PS
+
 ssh_opts=(
     -o PreferredAuthentications=password
     -o PubkeyAuthentication=no
     -o StrictHostKeyChecking=yes
-    -o ConnectTimeout=20
+    -o ConnectTimeout=8
+    -o ConnectionAttempts=1
 )
-timeout 120 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
-    powershell -NoProfile -NonInteractive -Command - < "$PS1" | tee "$RECEIPT" || true
-timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
-    'cmd /c type C:\ProgramData\TxSniper\adaptive20-replace.txt' | tee -a "$RECEIPT" || true
+ssh_try() {
+    timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" "$@"
+}
+
+exec > >(tee "$RECEIPT") 2>&1
+echo "RUN $RUN_ID"
+ready=0
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if ssh_try 'cmd /c echo SSH_OK' | tr -d '\r' | grep -q 'SSH_OK'; then
+        ready=1
+        echo "SSH_READY $attempt"
+        break
+    fi
+    echo "SSH_WAIT $attempt"
+    sleep 5
+done
+if [[ "$ready" -ne 1 ]]; then
+    echo "VERDICT ssh_not_ready"
+    echo "receipt: $RECEIPT"
+    echo "result: Windows SSH is not answering. The DLL was not copied. No order was sent."
+    exit 0
+fi
+
+ssh_try "set TXRUN=$RUN_ID&& powershell -NoProfile -NonInteractive -Command -" < "$PS1" || true
+echo "TASK_STARTED $RUN_ID"
+found=0
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    sleep 5
+    poll="$(ssh_try 'cmd /c type C:\ProgramData\TxSniper\adaptive20-replace.txt' 2>/dev/null || true)"
+    printf '%s\n' "$poll"
+    if printf '%s\n' "$poll" | tr -d '\r' | grep -q "RUN $RUN_ID" && printf '%s\n' "$poll" | tr -d '\r' | grep -q 'VERDICT '; then
+        found=1
+        break
+    fi
+    echo "RESULT_WAIT $attempt"
+done
 echo "receipt: $RECEIPT"
-if grep -q 'VERDICT already_replaced' "$RECEIPT"; then
-    echo "result: the corrected R85 file is already in place. Quantower was closed and was not started. No order was sent."
+clean="$(printf '%s\n' "$poll" | tr -d '\r')"
+if [[ "$found" -eq 1 ]] && printf '%s\n' "$clean" | grep -q 'VERDICT dll_replaced_dispatch_off'; then
+    echo "result: the corrected R85 DLL replaced the Nov 26 file. Dispatch is still off. Quantower was not started. No order was sent."
     exit 0
 fi
-if grep -q 'VERDICT dll_replaced_dispatch_off' "$RECEIPT"; then
-    echo "result: Quantower was closed and the corrected R85 DLL replaced the Nov 26 file. Dispatch is still off. Quantower was not started. No order was sent."
+if [[ "$found" -eq 1 ]] && printf '%s\n' "$clean" | grep -q 'VERDICT already_replaced'; then
+    echo "result: the corrected R85 file is already in place. Quantower was not started. No order was sent."
     exit 0
 fi
-if grep -q 'VERDICT quantower_still_running' "$RECEIPT"; then
+if [[ "$found" -eq 1 ]] && printf '%s\n' "$clean" | grep -q 'VERDICT quantower_still_running'; then
     echo "result: Quantower did not close, so the DLL was not copied. No order was sent."
     exit 0
 fi
-if grep -q 'VERDICT refused_dispatch_not_off' "$RECEIPT"; then
-    echo "result: order dispatch is not off, so Quantower was left running and the DLL was not copied. No order was sent."
+if [[ "$found" -eq 1 ]] && printf '%s\n' "$clean" | grep -q 'VERDICT refused_dispatch_not_off'; then
+    echo "result: order dispatch is not off, so the DLL was not copied. No order was sent."
     exit 0
 fi
-if grep -q 'VERDICT ' "$RECEIPT"; then
-    echo "result: the DLL was not copied. No order was sent."
+if [[ "$found" -eq 1 ]]; then
+    echo "result: the copy task finished without replacing the DLL. No order was sent."
     exit 0
 fi
-echo "result: the replace did not finish. No order was sent."
-exit 1
+echo "result: the copy task was started and Windows SSH dropped before the result came back. Run this same command again to read the result. No order was sent."
+exit 0
