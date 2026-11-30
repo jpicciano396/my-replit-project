@@ -52,6 +52,19 @@ function Get-QuantowerRows {
     }
     return @($found)
 }
+function Stop-Image([string]$Image) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'taskkill.exe'
+    $psi.Arguments = '/F /IM ' + $Image
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $text = (($proc.StandardOutput.ReadToEnd() + ' ' + $proc.StandardError.ReadToEnd()) -replace '\s+', ' ').Trim()
+    $proc.WaitForExit()
+    if ($text.Length -gt 0) { Say 'TASKKILL' ($Image + ' ' + $text) }
+}
 
 $candidate = 'C:\TxSniperResearch\MES21U_VALIDATION_20261129\Adaptive20NumericGuard\bin\Release\net10.0-windows\TxSniperAdaptive20R85ManualAlerts.dll'
 $production = 'C:\Users\Administrator\Downloads\TxSniper_Quantower_Compat\Quantower\TradingPlatform\v1.147.10\bin\Scripts\Strategies\TxSniperAdaptive20R85ManualAlerts.dll'
@@ -82,11 +95,7 @@ $already = $productionHash -eq $expectedCandidate
 if (-not $already -and $productionHash -ne $expectedProduction) { Save-Report 'production_hash_changed'; exit 0 }
 
 foreach ($row in (Get-QuantowerRows)) { Say 'PROCESS_BEFORE' $row }
-foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) {
-    $kill = (& taskkill.exe /F /IM $image 2>&1 | Out-String)
-    $kill = ($kill -replace '\s+', ' ').Trim()
-    if ($kill.Length -gt 0) { Say 'TASKKILL' ($image + ' ' + $kill) }
-}
+foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) { Stop-Image $image }
 Start-Sleep -Seconds 2
 $still = @(Get-QuantowerRows)
 foreach ($row in $still) { Say 'PROCESS_AFTER' $row }
