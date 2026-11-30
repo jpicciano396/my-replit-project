@@ -24,8 +24,13 @@
 //   https://api.quantower.com/docs/TradingPlatform.BusinessLayer.Core.html
 //   https://api.quantower.com/docs/TradingPlatform.BusinessLayer.Strategy.html
 //   https://help.quantower.com/quantower/quantower-algo/trading-operations
+//   https://github.com/Quantower/QuantowerKB/blob/master/quantower-algo/access-to-trading-portfolio.md
 //   https://github.com/Quantower/Examples/blob/master/Strategies/SimpleMACross.cs
 //   https://github.com/Quantower/Examples/blob/master/Strategies/SetSlTpForOpenedPositionStrategy.cs
+//   https://github.com/Quantower/Examples/blob/master/Integrations/OKExV5Vendor/OKExUtils.cs
+//
+// The entry's attached stop is the only stop this strategy places. An entry
+// fill is held until that stop is working, for at most StopWorkingWindowMs.
 
 using System;
 using System.Collections.Generic;
@@ -62,6 +67,7 @@ namespace MffBridge
             new[] { this.CurrentSymbol?.ConnectionId, this.CurrentAccount?.ConnectionId };
 
         const int ReplaySeconds = 30;
+        const int StopWorkingWindowMs = 2000;
         const double OneLot = 1d;
 
         readonly object gate = new object();
@@ -72,6 +78,8 @@ namespace MffBridge
 
         TcpListener listener;
         Thread acceptThread;
+        Timer stopWindowTimer;
+        Position watchedPosition;
         volatile bool running;
         bool armed;
         byte[] secret;
@@ -82,7 +90,19 @@ namespace MffBridge
         Side pendingSide;
         double pendingStop;
         string entryOrderId;
-        bool flattenArmed;
+        bool ackReported;
+        bool entryFillHeld;
+        bool entryFillReported;
+        bool stopReported;
+        bool stopWindowElapsed;
+        bool unprotectedReported;
+        bool flatReported;
+        bool closedPnlKnown;
+        double closedPnl;
+        string entryFillId;
+        double entryFillPrice;
+        double entryFillQty;
+        string exitFillId;
 
         public MffExecutionBridge()
         {
@@ -155,6 +175,7 @@ namespace MffBridge
             Core.PositionRemoved += this.OnPositionRemoved;
             Core.TradeAdded += this.OnTradeAdded;
             Core.Instance.OrderAdded += this.OnOrderAdded;
+            Core.Instance.OrderRemoved += this.OnOrderRemoved;
 
             this.running = true;
             IPAddress address;
@@ -171,12 +192,17 @@ namespace MffBridge
         {
             this.running = false;
             lock (this.gate)
+            {
                 this.armed = false;
+                this.CancelStopWindowLocked();
+                this.UnwatchPositionLocked();
+            }
             try { this.listener?.Stop(); } catch (Exception) { }
             Core.PositionAdded -= this.OnPositionAdded;
             Core.PositionRemoved -= this.OnPositionRemoved;
             Core.TradeAdded -= this.OnTradeAdded;
             Core.Instance.OrderAdded -= this.OnOrderAdded;
+            Core.Instance.OrderRemoved -= this.OnOrderRemoved;
             base.OnStop();
         }
 
@@ -327,6 +353,18 @@ namespace MffBridge
             this.pendingSignalId = signalId;
             this.pendingSide = side;
             this.pendingStop = this.CurrentSymbol.RoundPriceToTickSize(stopPrice);
+            this.entryOrderId = null;
+            this.ackReported = false;
+            this.entryFillHeld = false;
+            this.entryFillReported = false;
+            this.entryFillId = null;
+            this.stopReported = false;
+            this.stopWindowElapsed = false;
+            this.unprotectedReported = false;
+            this.flatReported = false;
+            this.closedPnlKnown = false;
+            this.exitFillId = null;
+            this.CancelStopWindowLocked();
 
             TradingOperationResult result = Core.Instance.PlaceOrder(new PlaceOrderRequestParameters
             {
@@ -343,6 +381,8 @@ namespace MffBridge
             {
                 this.pendingLocalId = null;
                 this.pendingSignalId = null;
+                this.entryOrderId = null;
+                this.CancelStopWindowLocked();
                 return new Dictionary<string, string>
                 {
                     { "op", "rejected" },
@@ -367,7 +407,7 @@ namespace MffBridge
             int cancelled = 0;
             foreach (Order order in this.OurOrders())
             {
-                if (this.IsStop(order))
+                if (!IsWorking(order) || this.IsKnownStop(order))
                     continue;
                 TradingOperationResult result = order.Cancel();
                 if (result.Status != TradingOperationResultStatus.Failure)
@@ -383,10 +423,12 @@ namespace MffBridge
 
         Dictionary<string, string> FlattenLocked()
         {
-            this.flattenArmed = true;
             this.armed = false;
+            this.CancelStopWindowLocked();
             foreach (Order order in this.OurOrders())
             {
+                if (!IsWorking(order))
+                    continue;
                 TradingOperationResult cancel = order.Cancel();
                 if (cancel.Status == TradingOperationResultStatus.Failure)
                     this.Log("Cancel refused: " + cancel.Message, StrategyLoggingLevel.Trading);
@@ -397,42 +439,67 @@ namespace MffBridge
                 if (close.Status == TradingOperationResultStatus.Failure)
                     this.Log("Close refused: " + close.Message, StrategyLoggingLevel.Trading);
             }
-            if (this.OurPositions().Length == 0 && this.OurOrders().Length == 0)
-            {
-                this.ClearExposureLocked();
-                var flat = new Dictionary<string, string> { { "op", "flat" }, { "confirmed", "1" }, { "pnl_reported", "0" } };
+            if (this.flatReported)
+                return new Dictionary<string, string> { { "op", "flatten_sent" } };
+            Dictionary<string, string> flat = this.TryMakeFlatLocked();
+            if (flat != null)
                 return flat;
-            }
             return new Dictionary<string, string> { { "op", "flatten_sent" } };
         }
 
         void OnOrderAdded(Order order)
         {
             lock (this.gate)
+                this.NoteOrderLocked(order);
+        }
+
+        void OnOrderRemoved(Order order)
+        {
+            lock (this.gate)
             {
-                if (order == null || string.IsNullOrEmpty(order.Id) || !this.seenOrderIds.Add(order.Id))
+                if (order == null || !this.Same(order.Account, order.Symbol))
                     return;
-                if (!this.Same(order.Account, order.Symbol))
-                    return;
-                if (order.Status == OrderStatus.Refused)
-                    return;
-                if (this.IsStop(order))
-                {
-                    this.stopVerifiedLocked(order);
-                    return;
-                }
-                if (this.entryOrderId == null && this.pendingLocalId != null && order.Side == this.pendingSide && order.TotalQuantity == OneLot)
-                {
-                    this.entryOrderId = order.Id;
-                    this.outbound.Enqueue(new Dictionary<string, string>
-                    {
-                        { "op", "ack" },
-                        { "local_id", this.pendingLocalId },
-                        { "provider_order_id", Token(order.Id) },
-                        { "working", "1" }
-                    });
-                }
+                this.TryReleaseEntryFillLocked();
+                this.TryReportFlatLocked();
             }
+        }
+
+        void NoteOrderLocked(Order order)
+        {
+            if (order == null || string.IsNullOrEmpty(order.Id) || !this.seenOrderIds.Add(order.Id))
+                return;
+            if (!this.Same(order.Account, order.Symbol))
+                return;
+            if (this.IsKnownStop(order))
+            {
+                this.KeepOneStopLocked();
+                this.TryReleaseEntryFillLocked();
+                return;
+            }
+            if (order.Status == OrderStatus.Refused)
+                return;
+            this.NoteEntryOrderLocked(order);
+        }
+
+        void NoteEntryOrderLocked(Order order)
+        {
+            if (order == null || this.pendingLocalId == null || this.IsKnownStop(order))
+                return;
+            if (order.Side != this.pendingSide || order.TotalQuantity != OneLot)
+                return;
+            if (!string.IsNullOrEmpty(this.entryOrderId) && this.entryOrderId != order.Id)
+                return;
+            this.entryOrderId = order.Id;
+            if (this.ackReported)
+                return;
+            this.ackReported = true;
+            this.outbound.Enqueue(new Dictionary<string, string>
+            {
+                { "op", "ack" },
+                { "local_id", this.pendingLocalId },
+                { "provider_order_id", Token(order.Id) },
+                { "working", IsWorking(order) ? "1" : "0" }
+            });
         }
 
         void OnPositionAdded(Position position)
@@ -443,42 +510,31 @@ namespace MffBridge
                     return;
                 if (Math.Abs(position.Quantity) != OneLot)
                 {
-                    this.flattenArmed = true;
                     TradingOperationResult close = position.Close();
                     if (close.Status == TradingOperationResultStatus.Failure)
                         this.Log("Refusing extra size. Close refused: " + close.Message, StrategyLoggingLevel.Trading);
                     return;
                 }
-                if (position.StopLoss != null && position.StopLoss.Status != OrderStatus.Refused)
-                    this.stopVerifiedLocked(position.StopLoss);
-                else if (this.pendingLocalId != null && !string.IsNullOrEmpty(this.stopTypeId))
-                    this.PlaceNativeStopLocked(position);
+                this.WatchPositionLocked(position);
+                this.KeepOneStopLocked();
+                if (this.stopWindowElapsed && this.FindWorkingStopLocked() == null)
+                    this.CloseUnprotectedLocked();
+                else
+                    this.TryReleaseEntryFillLocked();
             }
         }
 
-        void PlaceNativeStopLocked(Position position)
+        void OnPositionUpdated(Position position)
         {
-            var request = new PlaceOrderRequestParameters
+            lock (this.gate)
             {
-                Symbol = this.CurrentSymbol,
-                Account = this.CurrentAccount,
-                Side = position.Side == Side.Buy ? Side.Sell : Side.Buy,
-                Quantity = position.Quantity,
-                PositionId = position.Id,
-                OrderTypeId = this.stopTypeId,
-                TriggerPrice = this.pendingStop,
-                TimeInForce = TimeInForce.Day,
-                Comment = this.pendingLocalId,
-                AdditionalParameters = new List<SettingItem>
-                {
-                    new SettingItemBoolean(OrderType.REDUCE_ONLY, true)
-                }
-            };
-            TradingOperationResult result = Core.Instance.PlaceOrder(request);
-            if (result.Status == TradingOperationResultStatus.Failure)
-                this.Log("Native stop refused: " + result.Message, StrategyLoggingLevel.Trading);
-            else
-                this.BindNewOrdersLocked();
+                if (position == null || !this.Same(position.Account, position.Symbol))
+                    return;
+                if (Math.Abs(position.Quantity) != OneLot)
+                    return;
+                this.KeepOneStopLocked();
+                this.TryReleaseEntryFillLocked();
+            }
         }
 
         void OnTradeAdded(Trade trade)
@@ -490,42 +546,82 @@ namespace MffBridge
                 string tradeId = trade.Id;
                 if (string.IsNullOrEmpty(tradeId) || !this.seenTradeIds.Add(tradeId))
                     return;
-                bool ours = trade.OrderId == this.entryOrderId || (!string.IsNullOrEmpty(trade.PositionId) && this.OurPositions().Any(p => p.Id == trade.PositionId));
-                if (!ours)
+                if (this.pendingLocalId == null && string.IsNullOrEmpty(this.entryOrderId))
                     return;
-                Order liveStop = this.FindLiveStopLocked();
-                var fill = new Dictionary<string, string>
+                if (string.IsNullOrEmpty(this.entryOrderId))
+                    this.AdoptEntryOrderLocked(trade.OrderId);
+                if (!string.IsNullOrEmpty(this.entryOrderId) && trade.OrderId == this.entryOrderId)
                 {
-                    { "op", "fill" },
-                    { "local_id", this.pendingLocalId ?? "" },
-                    { "fill_id", Token(tradeId) },
-                    { "order_id", Token(trade.OrderId ?? "") },
-                    { "price", Num(trade.Price) },
-                    { "qty", Num(trade.Quantity) }
-                };
-                if (liveStop != null)
-                {
-                    fill["stop_id"] = Token(liveStop.Id);
-                    this.outbound.Enqueue(fill);
+                    this.HoldEntryFillLocked(trade, tradeId);
                     return;
                 }
-                fill["stop_id"] = "";
-                this.outbound.Enqueue(fill);
-                this.flattenArmed = true;
-                this.armed = false;
-                foreach (Position position in this.OurPositions())
+                if (this.IsExitTradeLocked(trade))
                 {
-                    TradingOperationResult close = position.Close();
-                    if (close.Status == TradingOperationResultStatus.Failure)
-                        this.Log("Fill without a live stop. Close refused: " + close.Message, StrategyLoggingLevel.Trading);
+                    this.exitFillId = tradeId;
+                    this.entryFillHeld = false;
+                    this.CancelStopWindowLocked();
                 }
-                this.outbound.Enqueue(new Dictionary<string, string>
-                {
-                    { "op", "unprotected" },
-                    { "local_id", this.pendingLocalId ?? "" },
-                    { "fill_id", Token(tradeId) }
-                });
             }
+        }
+
+        void AdoptEntryOrderLocked(string orderId)
+        {
+            if (!string.IsNullOrEmpty(this.entryOrderId) || string.IsNullOrEmpty(orderId) || this.pendingLocalId == null)
+                return;
+            Order order = null;
+            foreach (Order candidate in Core.Instance.Orders)
+            {
+                if (candidate != null && candidate.Id == orderId)
+                {
+                    order = candidate;
+                    break;
+                }
+            }
+            if (order == null)
+                order = Core.Instance.GetOrderById(orderId, this.CurrentAccount.ConnectionId);
+            if (order == null || this.IsKnownStop(order))
+                return;
+            this.NoteEntryOrderLocked(order);
+        }
+
+        void HoldEntryFillLocked(Trade trade, string tradeId)
+        {
+            if (this.entryFillReported || this.unprotectedReported)
+                return;
+            if (!this.entryFillHeld)
+            {
+                this.entryFillHeld = true;
+                this.entryFillId = tradeId;
+                this.entryFillPrice = trade.Price;
+                this.entryFillQty = trade.Quantity;
+            }
+            this.TryReleaseEntryFillLocked();
+        }
+
+        bool IsExitTradeLocked(Trade trade)
+        {
+            if (trade == null || string.IsNullOrEmpty(this.entryOrderId))
+                return false;
+            if (!string.IsNullOrEmpty(trade.OrderId) && trade.OrderId == this.entryOrderId)
+                return false;
+            if (!string.IsNullOrEmpty(trade.OrderId))
+            {
+                foreach (Order order in this.OurOrders())
+                {
+                    if (order.Id == trade.OrderId)
+                        return true;
+                }
+            }
+            if (string.IsNullOrEmpty(trade.PositionId))
+                return false;
+            if (this.watchedPosition != null && this.watchedPosition.Id == trade.PositionId)
+                return true;
+            foreach (Position position in this.OurPositions())
+            {
+                if (position.Id == trade.PositionId)
+                    return true;
+            }
+            return false;
         }
 
         void OnPositionRemoved(Position position)
@@ -534,33 +630,44 @@ namespace MffBridge
             {
                 if (position == null || !this.Same(position.Account, position.Symbol))
                     return;
-                if (this.OurPositions().Length > 0 || this.OurOrders().Length > 0)
-                    return;
-                var flat = new Dictionary<string, string>
-                {
-                    { "op", "flat" },
-                    { "confirmed", "1" },
-                    { "pnl_reported", "0" }
-                };
+                if (this.watchedPosition == position)
+                    this.UnwatchPositionLocked();
                 if (position.NetPnL != null)
                 {
-                    flat["pnl"] = Num(position.NetPnL.Value);
-                    flat["pnl_reported"] = "1";
+                    this.closedPnlKnown = true;
+                    this.closedPnl = position.NetPnL.Value;
                 }
-                this.outbound.Enqueue(flat);
-                this.ClearExposureLocked();
+                this.CancelWorkingStopsLocked();
+                this.TryReportFlatLocked();
             }
         }
 
-        void stopVerifiedLocked(Order order)
+        void TryReleaseEntryFillLocked()
         {
-            if (order == null || string.IsNullOrEmpty(order.Id) || order.Status == OrderStatus.Refused)
+            if (!this.entryFillHeld || this.entryFillReported || this.unprotectedReported)
                 return;
-            if (!this.IsStop(order) && order != this.OurPositions().Select(p => p.StopLoss).FirstOrDefault(s => s != null && s.Id == order.Id))
+            this.KeepOneStopLocked();
+            Order stop = this.FindWorkingStopLocked();
+            if (stop != null)
             {
-                if (order.OrderTypeId != this.stopTypeId)
-                    return;
+                this.CancelStopWindowLocked();
+                this.EnqueueStopLocked(stop);
+                this.EnqueueEntryFillLocked(stop);
+                return;
             }
+            if (this.stopWindowElapsed)
+            {
+                this.CloseUnprotectedLocked();
+                return;
+            }
+            this.ArmStopWindowLocked();
+        }
+
+        void EnqueueStopLocked(Order order)
+        {
+            if (this.stopReported || !IsWorking(order))
+                return;
+            this.stopReported = true;
             double price = order.TriggerPrice != 0 ? order.TriggerPrice : order.Price;
             this.outbound.Enqueue(new Dictionary<string, string>
             {
@@ -572,21 +679,175 @@ namespace MffBridge
             });
         }
 
-        Order FindLiveStopLocked()
+        void EnqueueEntryFillLocked(Order stop)
         {
-            foreach (Order order in this.OurOrders())
+            if (this.entryFillReported || !this.entryFillHeld || !IsWorking(stop))
+                return;
+            this.entryFillReported = true;
+            this.entryFillHeld = false;
+            this.outbound.Enqueue(new Dictionary<string, string>
             {
-                if (order.Status == OrderStatus.Refused)
-                    continue;
-                if (this.IsStop(order))
-                    return order;
+                { "op", "fill" },
+                { "local_id", this.pendingLocalId ?? "" },
+                { "fill_id", Token(this.entryFillId ?? "") },
+                { "order_id", Token(this.entryOrderId ?? "") },
+                { "price", Num(this.entryFillPrice) },
+                { "qty", Num(this.entryFillQty) },
+                { "stop_id", Token(stop.Id) }
+            });
+        }
+
+        void CloseUnprotectedLocked()
+        {
+            if (this.unprotectedReported || this.entryFillReported || !string.IsNullOrEmpty(this.exitFillId))
+                return;
+            Position[] positions = this.OurPositions();
+            if (positions.Length == 0)
+                return;
+            this.unprotectedReported = true;
+            this.entryFillHeld = false;
+            this.armed = false;
+            this.CancelStopWindowLocked();
+            this.outbound.Enqueue(new Dictionary<string, string>
+            {
+                { "op", "unprotected" },
+                { "local_id", this.pendingLocalId ?? "" },
+                { "fill_id", Token(this.entryFillId ?? "") }
+            });
+            foreach (Position position in positions)
+            {
+                TradingOperationResult close = position.Close();
+                if (close.Status == TradingOperationResultStatus.Failure)
+                    this.Log("No working stop. Close refused: " + close.Message, StrategyLoggingLevel.Trading);
             }
+        }
+
+        void ArmStopWindowLocked()
+        {
+            if (this.stopWindowTimer != null || this.stopWindowElapsed || !this.entryFillHeld)
+                return;
+            this.stopWindowTimer = new Timer(this.OnStopWindow, null, StopWorkingWindowMs, Timeout.Infinite);
+        }
+
+        void OnStopWindow(object state)
+        {
+            lock (this.gate)
+            {
+                if (this.stopWindowTimer != null)
+                {
+                    this.stopWindowTimer.Dispose();
+                    this.stopWindowTimer = null;
+                }
+                this.stopWindowElapsed = true;
+                this.TryReleaseEntryFillLocked();
+            }
+        }
+
+        void CancelStopWindowLocked()
+        {
+            if (this.stopWindowTimer == null)
+                return;
+            this.stopWindowTimer.Dispose();
+            this.stopWindowTimer = null;
+        }
+
+        void KeepOneStopLocked()
+        {
+            List<Order> working = this.WorkingStopsLocked();
+            if (working.Count <= 1)
+                return;
+            Order keep = null;
             foreach (Position position in this.OurPositions())
             {
-                if (position.StopLoss != null && position.StopLoss.Status != OrderStatus.Refused)
-                    return position.StopLoss;
+                Order linked = position.StopLoss;
+                if (linked != null && working.Any(o => o.Id == linked.Id))
+                {
+                    keep = linked;
+                    break;
+                }
             }
-            return null;
+            if (keep == null && this.watchedPosition != null && this.watchedPosition.StopLoss != null)
+            {
+                Order linked = this.watchedPosition.StopLoss;
+                if (working.Any(o => o.Id == linked.Id))
+                    keep = linked;
+            }
+            if (keep == null)
+                keep = working[0];
+            foreach (Order order in working)
+            {
+                if (order.Id == keep.Id)
+                    continue;
+                TradingOperationResult cancel = order.Cancel();
+                if (cancel.Status == TradingOperationResultStatus.Failure)
+                    this.Log("Duplicate stop cancel refused: " + cancel.Message, StrategyLoggingLevel.Trading);
+            }
+        }
+
+        void CancelWorkingStopsLocked()
+        {
+            foreach (Order order in this.WorkingStopsLocked())
+            {
+                TradingOperationResult cancel = order.Cancel();
+                if (cancel.Status == TradingOperationResultStatus.Failure)
+                    this.Log("Stop cancel refused: " + cancel.Message, StrategyLoggingLevel.Trading);
+            }
+        }
+
+        List<Order> WorkingStopsLocked()
+        {
+            var found = new List<Order>();
+            foreach (Order order in this.OurOrders())
+            {
+                if (this.IsKnownStop(order) && IsWorking(order))
+                    found.Add(order);
+            }
+            foreach (Position position in this.OurPositions())
+                this.AddWorkingStopLocked(found, position.StopLoss);
+            if (this.watchedPosition != null)
+                this.AddWorkingStopLocked(found, this.watchedPosition.StopLoss);
+            return found;
+        }
+
+        void AddWorkingStopLocked(List<Order> found, Order order)
+        {
+            if (!IsWorking(order) || found.Any(o => o.Id == order.Id))
+                return;
+            found.Add(order);
+        }
+
+        Order FindWorkingStopLocked()
+        {
+            List<Order> working = this.WorkingStopsLocked();
+            if (working.Count == 0)
+                return null;
+            foreach (Position position in this.OurPositions())
+            {
+                if (position.StopLoss == null)
+                    continue;
+                Order linked = working.FirstOrDefault(o => o.Id == position.StopLoss.Id);
+                if (linked != null)
+                    return linked;
+            }
+            if (this.watchedPosition != null && this.watchedPosition.StopLoss != null)
+            {
+                Order linked = working.FirstOrDefault(o => o.Id == this.watchedPosition.StopLoss.Id);
+                if (linked != null)
+                    return linked;
+            }
+            return working[0];
+        }
+
+        static bool IsWorking(Order order)
+        {
+            if (order == null || string.IsNullOrEmpty(order.Id))
+                return false;
+            // Filled, Cancelled, and Refused are the terminal statuses used by the
+            // official OKEx vendor sample. Anything else still on the book is working.
+            OrderStatus status = order.Status;
+            return status != OrderStatus.Filled
+                && status != OrderStatus.Cancelled
+                && status != OrderStatus.Refused;
         }
 
         bool IsStop(Order order)
@@ -601,43 +862,102 @@ namespace MffBridge
         void BindNewOrdersLocked()
         {
             foreach (Order order in Core.Instance.Orders)
+                this.NoteOrderLocked(order);
+        }
+
+        bool IsKnownStop(Order order)
+        {
+            if (order == null || string.IsNullOrEmpty(order.Id))
+                return false;
+            if (this.IsStop(order))
+                return true;
+            foreach (Position position in this.OurPositions())
             {
-                if (order == null || string.IsNullOrEmpty(order.Id))
-                    continue;
-                if (!this.seenOrderIds.Add(order.Id))
-                    continue;
-                if (!this.Same(order.Account, order.Symbol) || order.Status == OrderStatus.Refused)
-                    continue;
-                if (this.IsStop(order))
-                    this.stopVerifiedLocked(order);
-                else if (this.entryOrderId == null && this.pendingLocalId != null && order.Side == this.pendingSide && order.TotalQuantity == OneLot)
-                {
-                    this.entryOrderId = order.Id;
-                    this.outbound.Enqueue(new Dictionary<string, string>
-                    {
-                        { "op", "ack" },
-                        { "local_id", this.pendingLocalId },
-                        { "provider_order_id", Token(order.Id) },
-                        { "working", "1" }
-                    });
-                }
+                if (position.StopLoss != null && position.StopLoss.Id == order.Id)
+                    return true;
             }
+            return this.watchedPosition != null
+                && this.watchedPosition.StopLoss != null
+                && this.watchedPosition.StopLoss.Id == order.Id;
+        }
+
+        void TryReportFlatLocked()
+        {
+            Dictionary<string, string> flat = this.TryMakeFlatLocked();
+            if (flat != null)
+                this.outbound.Enqueue(flat);
+        }
+
+        Dictionary<string, string> TryMakeFlatLocked()
+        {
+            if (this.flatReported || this.OurPositions().Length > 0)
+                return null;
+            if (this.pendingLocalId == null && string.IsNullOrEmpty(this.entryOrderId) && string.IsNullOrEmpty(this.exitFillId) && !this.entryFillReported && !this.unprotectedReported)
+                return null;
+            this.CancelWorkingStopsLocked();
+            if (this.AnyWorkingOrderLocked())
+                return null;
+            this.flatReported = true;
+            var flat = new Dictionary<string, string>
+            {
+                { "op", "flat" },
+                { "confirmed", "1" },
+                { "pnl_reported", "0" }
+            };
+            if (!string.IsNullOrEmpty(this.exitFillId))
+                flat["exit_fill_id"] = Token(this.exitFillId);
+            if (this.closedPnlKnown)
+            {
+                flat["pnl"] = Num(this.closedPnl);
+                flat["pnl_reported"] = "1";
+            }
+            this.ClearExposureLocked();
+            return flat;
+        }
+
+        bool AnyWorkingOrderLocked()
+        {
+            foreach (Order order in this.OurOrders())
+            {
+                if (IsWorking(order))
+                    return true;
+            }
+            return this.FindWorkingStopLocked() != null;
+        }
+
+        void WatchPositionLocked(Position position)
+        {
+            if (position == null || this.watchedPosition == position)
+                return;
+            this.UnwatchPositionLocked();
+            this.watchedPosition = position;
+            position.Updated += this.OnPositionUpdated;
+        }
+
+        void UnwatchPositionLocked()
+        {
+            if (this.watchedPosition == null)
+                return;
+            this.watchedPosition.Updated -= this.OnPositionUpdated;
+            this.watchedPosition = null;
         }
 
         Dictionary<string, string> SnapshotLocked()
         {
             Position[] positions = this.OurPositions();
             Order[] orders = this.OurOrders();
-            Order stop = this.FindLiveStopLocked();
+            Order stop = this.FindWorkingStopLocked();
             bool connected = this.ConnectionIsUp();
+            bool workingOrder = orders.Any(o => IsWorking(o) && !this.IsKnownStop(o));
+            bool workingStop = stop != null;
             var fields = new Dictionary<string, string>
             {
                 { "op", "snapshot" },
                 { "positions", positions.Length > 0 ? "1" : "0" },
-                { "working", orders.Any(o => !this.IsStop(o)) ? "1" : "0" },
+                { "working", workingOrder ? "1" : "0" },
                 { "connected", connected ? "1" : "0" },
                 { "quote_epoch", this.QuoteEpoch().ToString(CultureInfo.InvariantCulture) },
-                { "provider_flat", (positions.Length == 0 && orders.Length == 0) ? "1" : "0" },
+                { "provider_flat", (positions.Length == 0 && !workingOrder && !workingStop) ? "1" : "0" },
                 { "provider_order_id", Token(this.entryOrderId ?? "") },
                 { "stop_id", stop == null ? "" : Token(stop.Id) },
                 { "pnl_reported", "0" },
@@ -663,10 +983,13 @@ namespace MffBridge
 
         bool ConnectionIsUp()
         {
-            foreach (Connection connection in Core.Instance.Connections)
+            // Core.Instance.Connections is a ConnectionsManager. The official portfolio
+            // article iterates its Connected collection; the manager itself is not enumerated.
+            string id = this.CurrentAccount.ConnectionId;
+            foreach (Connection connection in Core.Instance.Connections.Connected)
             {
-                if (connection.Id == this.CurrentAccount.ConnectionId)
-                    return connection.State == ConnectionState.Connected;
+                if (connection.Id == id)
+                    return true;
             }
             return false;
         }
@@ -697,10 +1020,20 @@ namespace MffBridge
 
         void ClearExposureLocked()
         {
+            this.CancelStopWindowLocked();
+            this.UnwatchPositionLocked();
             this.pendingLocalId = null;
             this.pendingSignalId = null;
             this.entryOrderId = null;
-            this.flattenArmed = false;
+            this.ackReported = false;
+            this.entryFillHeld = false;
+            this.entryFillReported = false;
+            this.entryFillId = null;
+            this.stopReported = false;
+            this.stopWindowElapsed = false;
+            this.unprotectedReported = false;
+            this.exitFillId = null;
+            this.closedPnlKnown = false;
         }
 
         static bool IsMes(string name)
