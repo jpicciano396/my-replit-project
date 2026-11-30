@@ -1,6 +1,7 @@
 #!/bin/bash
-# Close Quantower, then replace the installed Adaptive 20 R85 DLL with the
-# corrected numeric-guard build. Does not start Quantower and does not send an order.
+# Force-close Quantower, then replace the installed Adaptive 20 R85 DLL with the
+# corrected numeric-guard build. A normal close is refused for this Starter.exe.
+# Does not start Quantower and does not send an order.
 set -u
 PASSFILE=/root/.win_admin_password
 WIN_HOST="${WIN_HOST:-Administrator@192.168.122.56}"
@@ -77,24 +78,27 @@ $productionHash = (Get-FileHash -LiteralPath $production -Algorithm SHA256).Hash
 Say 'CANDIDATE_SHA' $candidateHash
 Say 'PRODUCTION_SHA_BEFORE' $productionHash
 if ($candidateHash -ne $expectedCandidate) { Save-Report 'candidate_hash_changed'; exit 0 }
-if ($productionHash -ne $expectedProduction) { Save-Report 'production_hash_changed'; exit 0 }
+$already = $productionHash -eq $expectedCandidate
+if (-not $already -and $productionHash -ne $expectedProduction) { Save-Report 'production_hash_changed'; exit 0 }
 
 foreach ($row in (Get-QuantowerRows)) { Say 'PROCESS_BEFORE' $row }
 foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) {
-    & taskkill.exe /IM $image | Out-Null
+    $kill = (& taskkill.exe /F /IM $image 2>&1 | Out-String)
+    $kill = ($kill -replace '\s+', ' ').Trim()
+    if ($kill.Length -gt 0) { Say 'TASKKILL' ($image + ' ' + $kill) }
 }
-Start-Sleep -Seconds 5
-$still = @(Get-QuantowerRows)
-if ($still.Count -gt 0) {
-    foreach ($image in @('Starter.exe', 'Quantower.exe', 'Console.StarterNew.exe')) {
-        & taskkill.exe /F /IM $image | Out-Null
-    }
-    Start-Sleep -Seconds 3
-}
+Start-Sleep -Seconds 2
 $still = @(Get-QuantowerRows)
 foreach ($row in $still) { Say 'PROCESS_AFTER' $row }
 if ($still.Count -gt 0) { Save-Report 'quantower_still_running'; exit 0 }
 Say 'PROCESS_AFTER' 'none'
+if ($already) {
+    Say 'DLL_REPLACED' 'already'
+    Say 'QUANTOWER_STARTED' 'no'
+    Say 'ORDERS_SUBMITTED_BY_SCRIPT' '0'
+    Save-Report 'already_replaced'
+    exit 0
+}
 
 $backup = $production + '.bak-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 try {
@@ -132,6 +136,10 @@ timeout 120 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
 timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
     'cmd /c type C:\ProgramData\TxSniper\adaptive20-replace.txt' | tee -a "$RECEIPT" || true
 echo "receipt: $RECEIPT"
+if grep -q 'VERDICT already_replaced' "$RECEIPT"; then
+    echo "result: the corrected R85 file is already in place. Quantower was closed and was not started. No order was sent."
+    exit 0
+fi
 if grep -q 'VERDICT dll_replaced_dispatch_off' "$RECEIPT"; then
     echo "result: Quantower was closed and the corrected R85 DLL replaced the Nov 26 file. Dispatch is still off. Quantower was not started. No order was sent."
     exit 0
