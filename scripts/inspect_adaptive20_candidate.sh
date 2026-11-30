@@ -112,7 +112,7 @@ timeout 90 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
 timeout 20 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
     'cmd /c type C:\ProgramData\TxSniper\adaptive20-inspect.txt' | tee -a "$RECEIPT" || true
 echo "receipt: $RECEIPT"
-if grep -q '^VERDICT candidate_identified_not_copied$' "$RECEIPT"; then
+if grep -q 'VERDICT candidate_identified_not_copied' "$RECEIPT"; then
     echo "result: the corrected R85 DLL is identified and was not copied. No order was sent."
     exit 0
 fi

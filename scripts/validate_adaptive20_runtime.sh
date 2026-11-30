@@ -151,15 +151,15 @@ timeout 150 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
 timeout 30 sshpass -f "$PASSFILE" ssh "${ssh_opts[@]}" "$WIN_HOST" \
     'cmd /c type C:\ProgramData\TxSniper\adaptive20-check.txt' | tee -a "$RECEIPT" || true
 echo "receipt: $RECEIPT"
-if grep -q '^VERDICT platform_off_no_newer_dll$' "$RECEIPT"; then
+if grep -q 'VERDICT platform_off_no_newer_dll' "$RECEIPT"; then
     echo "result: Quantower is off. No newer Adaptive 20 DLL was found. No order was sent."
     exit 0
 fi
-if grep -q '^VERDICT platform_off_newer_dll_found$' "$RECEIPT"; then
+if grep -q 'VERDICT platform_off_newer_dll_found' "$RECEIPT"; then
     echo "result: Quantower is off. A newer Adaptive 20 DLL is on disk and was not copied into Quantower. No order was sent."
     exit 0
 fi
-if grep -q '^VERDICT platform_running' "$RECEIPT"; then
+if grep -q 'VERDICT platform_running' "$RECEIPT"; then
     echo "result: a Quantower process is still running. Nothing was copied. No order was sent."
     exit 0
 fi

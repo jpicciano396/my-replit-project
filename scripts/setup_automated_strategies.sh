@@ -80,7 +80,7 @@ sshpass -f "$PASSFILE" ssh \
     "$WIN_HOST" \
     powershell -NoProfile -NonInteractive -Command - < "$PS1" | tee "$RECEIPT"
 echo "receipt: $RECEIPT"
-if grep -q '^VERDICT wrong_builds_removed$' "$RECEIPT"; then
+if grep -q 'VERDICT wrong_builds_removed' "$RECEIPT"; then
     echo "result: the verification and inference DLLs were removed. No order was sent."
     exit 0
 fi
