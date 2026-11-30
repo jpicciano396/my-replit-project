@@ -13,8 +13,13 @@ from urllib.request import Request, urlopen
 
 phrase_re = re.compile(r".{0,90}(automatic order|order routing|order execution|routing configured).{0,90}", re.I)
 
+def redact(text):
+    text = re.sub(r"(?i)(--(?:token|password|secret|api-key)[ =])(?!/)\S+", r"\1[redacted]", text)
+    text = re.sub(r"(?=[A-Za-z0-9+/=\-]*\d)(?=[A-Za-z0-9+/=\-]*[A-Z])(?=[A-Za-z0-9+/=\-]*[a-z])[A-Za-z0-9+/=\-]{40,}", "[redacted]", text)
+    return text
+
 def emit(line):
-    print(line, flush=True)
+    print(redact(line), flush=True)
 
 def listeners():
     try:
